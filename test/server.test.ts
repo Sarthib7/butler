@@ -146,6 +146,73 @@ test("T3 approval over REST requires the typed digest confirmation", async () =>
   }
 });
 
+
+test("event stream requires auth and emits the approval lifecycle", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const unauthenticated = await fetch(`${base}/v1/events`);
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await fetch(`${base}/v1/events`, { headers });
+    assert.equal(response.status, 200);
+    assert.match(String(response.headers.get("content-type")), /text\/event-stream/);
+    const reader = response.body?.getReader();
+    assert.ok(reader);
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const pump = (async () => {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          const type = frame.match(/^event: (.+)$/m)?.[1]?.trim();
+          const dataText = frame.match(/^data: (.+)$/m)?.[1];
+          if (type && dataText) events.push({ type, data: JSON.parse(dataText) as Record<string, unknown> });
+        }
+      }
+    })().catch(() => {});
+
+    // The initial snapshot arrives before any live event.
+    await waitFor(() => events.some((event) => event.type === "snapshot"));
+
+    const pendingCall = fetch(`${base}/v1/tools/call`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ tool: "bash.run", args: { command: "printf events" } }),
+    }).then(async (res) => ({ res, body: await res.json() as Record<string, unknown> }));
+
+    const requested = await waitFor(() => events.find((event) => event.type === "approval.requested")) as { type: string; data: Record<string, unknown> };
+    assert.equal(typeof requested.data.digest, "string");
+    assert.equal(requested.data.tier, "T2");
+
+    const approve = await fetch(`${base}/v1/approvals/${String(requested.data.digest)}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ approve: true }),
+    });
+    assert.equal(approve.status, 200);
+
+    const resolved = await waitFor(() => events.find((event) => event.type === "approval.resolved")) as { type: string; data: Record<string, unknown> };
+    assert.equal(resolved.data.approved, true);
+    assert.equal(resolved.data.digest, requested.data.digest);
+
+    const completed = await pendingCall;
+    assert.equal((completed.body.action as Record<string, unknown>).status, "executed");
+    reader.cancel().catch(() => {});
+    await pump;
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("direct fs.write executes and writes inside workspace", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "butler-server-"));
   const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
