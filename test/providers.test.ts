@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AnthropicProvider } from "../src/providers/anthropic.js";
+import { OpenAiCompatibleProvider } from "../src/providers/openai.js";
+import type { ChatMessage } from "../src/providers/types.js";
+
+type FetchInput = Parameters<typeof fetch>[0];
+
+async function withFetch<T>(impl: (input: FetchInput, init?: RequestInit) => Promise<Response>, run: () => Promise<T>): Promise<T> {
+  const original = globalThis.fetch;
+  globalThis.fetch = impl as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("OpenAI-compatible provider normalizes tool calls", async () => {
+  let body: Record<string, unknown> = {};
+  const result = await withFetch(
+    async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "fs__write", arguments: "{\"path\":\"x\",\"content\":\"y\"}" } }] } }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    },
+    async () => {
+      const provider = new OpenAiCompatibleProvider({ type: "openai-compatible", baseUrl: "http://local/v1", model: "m" });
+      return provider.chat({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [] });
+    },
+  );
+  assert.equal(result.toolCalls[0]?.name, "fs__write");
+  assert.deepEqual(result.toolCalls[0]?.args, { path: "x", content: "y" });
+  assert.equal(body.model, "m");
+});
+
+test("Anthropic provider converts assistant tool_use and tool_result blocks", async () => {
+  process.env.TEST_ANTHROPIC_KEY = "test-key";
+  let body: Record<string, unknown> = {};
+  const result = await withFetch(
+    async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({
+        content: [
+          { type: "text", text: "done" },
+          { type: "tool_use", id: "t1", name: "fs__read", input: { path: "x" } },
+        ],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    },
+    async () => {
+      const provider = new AnthropicProvider({ type: "anthropic", baseUrl: "http://local/v1", model: "m", apiKeyEnv: "TEST_ANTHROPIC_KEY" });
+      const messages: ChatMessage[] = [
+        { role: "system", content: "sys" },
+        { role: "user", content: "hi" },
+        { role: "assistant", content: null, toolCalls: [{ id: "t0", name: "fs__read", args: { path: "x" } }] },
+        { role: "tool", toolCallId: "t0", name: "fs__read", content: "data" },
+      ];
+      return provider.chat({ model: "m", messages, tools: [] });
+    },
+  );
+  assert.equal(result.content, "done");
+  assert.equal(result.toolCalls[0]?.name, "fs__read");
+  assert.equal(body.system, "sys");
+  const messages = body.messages as Array<Record<string, unknown>>;
+  assert.equal(messages.at(-1)?.role, "user");
+  assert.equal((messages.at(-1)?.content as Array<Record<string, unknown>>)[0]?.type, "tool_result");
+});

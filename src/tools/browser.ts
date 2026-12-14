@@ -1,0 +1,1001 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import path from "node:path";
+import { canonicalJson, optionalString, requireString, sha256Hex, type JsonObject, type JsonValue } from "../core/canonical.js";
+import type { Target } from "../core/kernel.js";
+import { assertWorkspace, resolveInsideWorkspace, relativeInsideWorkspace } from "../core/workspace.js";
+import { isButlerStatePath } from "../core/policy.js";
+import { sanitizedEnv } from "./process.js";
+import type { BrowserToolHost, ToolDefinition, ToolResult } from "./types.js";
+
+const COMMAND_TIMEOUT_MS = 15_000;
+const NAV_TIMEOUT_MS = 15_000;
+const SNAPSHOT_LIMIT = 200;
+
+type CdpValue = Record<string, unknown>;
+
+interface PendingCall {
+  resolve: (value: CdpValue) => void;
+  reject: (error: Error) => void;
+  method: string;
+}
+
+type CdpEventListener = (method: string, params: CdpValue, sessionId?: string) => void;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function asObject(value: unknown): CdpValue {
+  return typeof value === "object" && value !== null ? (value as CdpValue) : {};
+}
+
+/** Minimal Chrome DevTools Protocol client over one loopback WebSocket. */
+export class CdpClient {
+  private readonly ws: WebSocket;
+  private readonly pending = new Map<number, PendingCall>();
+  private readonly listeners = new Set<CdpEventListener>();
+  private nextId = 1;
+  private closed = false;
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+  }
+
+  static async connect(wsUrl: string): Promise<CdpClient> {
+    if (!/^ws:\/\/(?:127\.0\.0\.1|localhost):\d+\//.test(wsUrl)) {
+      throw new Error(`refusing non-loopback DevTools endpoint: ${wsUrl}`);
+    }
+    const ws = new WebSocket(wsUrl);
+    const client = new CdpClient(ws);
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("timed out connecting to DevTools websocket")), 5_000);
+      ws.addEventListener("open", () => {
+        clearTimeout(timeout);
+        resolve();
+      }, { once: true });
+      ws.addEventListener("error", () => {
+        clearTimeout(timeout);
+        reject(new Error("DevTools websocket failed"));
+      }, { once: true });
+    });
+
+    ws.addEventListener("message", (event) => {
+      void client.handleMessage(event.data);
+    });
+    ws.addEventListener("close", () => client.closeWithError(new Error("DevTools connection closed")));
+    return client;
+  }
+
+  private async handleMessage(data: unknown): Promise<void> {
+    let text: string;
+    if (typeof data === "string") text = data;
+    else if (data instanceof ArrayBuffer) text = Buffer.from(data).toString("utf8");
+    else if (ArrayBuffer.isView(data)) text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8");
+    else return;
+
+    let message: CdpValue;
+    try {
+      message = asObject(JSON.parse(text));
+    } catch {
+      return;
+    }
+    const id = message.id;
+    if (typeof id === "number") {
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      const error = asObject(message.error);
+      if (typeof error.message === "string") {
+        pending.reject(new Error(`CDP ${pending.method}: ${error.message}`));
+      } else {
+        pending.resolve(asObject(message.result));
+      }
+      return;
+    }
+    if (typeof message.method === "string") {
+      const params = asObject(message.params);
+      const sessionId = typeof message.sessionId === "string" ? message.sessionId : undefined;
+      for (const listener of this.listeners) listener(message.method, params, sessionId);
+    }
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  onEvent(listener: CdpEventListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  waitForEvent(method: string, predicate: (params: CdpValue, sessionId?: string) => boolean, timeoutMs: number): Promise<CdpValue> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        unsubscribe();
+        reject(new Error(`timed out waiting for ${method}`));
+      }, timeoutMs);
+      const unsubscribe = this.onEvent((eventMethod, params, sessionId) => {
+        if (eventMethod !== method || !predicate(params, sessionId)) return;
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(params);
+      });
+    });
+  }
+
+  async call(method: string, params: CdpValue = {}, sessionId?: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<CdpValue> {
+    if (this.closed) throw new Error("DevTools connection closed");
+    const id = this.nextId;
+    this.nextId += 1;
+    const message: Record<string, unknown> = { id, method, params };
+    if (sessionId) message.sessionId = sessionId;
+    const response = new Promise<CdpValue>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+    });
+    const timeout = setTimeout(() => {
+      const pending = this.pending.get(id);
+      this.pending.delete(id);
+      pending?.reject(new Error(`CDP ${method}: timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    try {
+      this.ws.send(JSON.stringify(message));
+    } catch (error) {
+      clearTimeout(timeout);
+      this.pending.delete(id);
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+    try {
+      return await response;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  closeWithError(error: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+  }
+
+  async close(): Promise<void> {
+    this.closeWithError(new Error("DevTools client closed"));
+    try {
+      this.ws.close();
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+export function browserCandidates(): string[] {
+  if (process.platform === "darwin") {
+    const names = [
+      "Brave Browser.app/Contents/MacOS/Brave Browser",
+      "Google Chrome.app/Contents/MacOS/Google Chrome",
+      "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "Chromium.app/Contents/MacOS/Chromium",
+    ];
+    return names.flatMap((name) => [path.join("/Applications", name), path.join(os.homedir(), "Applications", name)]);
+  }
+  if (process.platform === "win32") {
+    const programFiles = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter((x): x is string => Boolean(x));
+    const tails = [
+      ["Microsoft", "Edge", "Application", "msedge.exe"],
+      ["Google", "Chrome", "Application", "chrome.exe"],
+      ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
+    ];
+    return programFiles.flatMap((base) => tails.map((parts) => path.join(base, ...parts)));
+  }
+  return ["brave-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "chromium", "chromium-browser"].flatMap((name) =>
+    ["/usr/bin", "/usr/local/bin", "/snap/bin"].map((dir) => path.join(dir, name)),
+  );
+}
+
+export function findBrowserExecutable(): string | undefined {
+  const override = process.env.BUTLER_BROWSER;
+  if (override && existsSync(override)) return override;
+  return browserCandidates().find((candidate) => existsSync(candidate));
+}
+
+/** Browsers Butler launched itself, in this process. Anything on disk in the workspace is
+ * agent-writable and therefore untrusted, so re-attach never reads DevToolsActivePort. */
+const launchedBrowsers = new Map<string, { pid: number; wsUrl: string }>();
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function attachExisting(profileDir: string): string | undefined {
+  const record = launchedBrowsers.get(profileDir);
+  if (!record) return undefined;
+  if (!pidAlive(record.pid)) {
+    launchedBrowsers.delete(profileDir);
+    return undefined;
+  }
+  return record.wsUrl;
+}
+
+/** Browser spawn environment: the shell allowlist plus the display variables headed Linux browsers need. */
+function browserSpawnEnv(): NodeJS.ProcessEnv {
+  const env = sanitizedEnv();
+  for (const key of ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"]) {
+    const value = process.env[key];
+    if (value) env[key] = value;
+  }
+  return env;
+}
+
+export interface LaunchResult {
+  wsUrl: string;
+  child?: ChildProcess;
+  executable: string;
+}
+
+export async function launchOrAttachBrowser(profileDir: string, headless = false): Promise<LaunchResult> {
+  mkdirSync(profileDir, { recursive: true });
+  const existing = attachExisting(profileDir);
+  if (existing) return { wsUrl: existing, executable: "existing" };
+
+  const executable = findBrowserExecutable();
+  if (!executable) throw new Error("no Chromium browser found; install Brave/Chrome or set BUTLER_BROWSER");
+  const args = [
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profileDir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-quic",
+    ...(headless ? ["--headless=new", "--window-size=1280,900"] : []),
+    "about:blank",
+  ];
+  // stderr is the trusted channel: Chrome prints its DevTools websocket URL there, and no
+  // workspace-writable file or local process can inject into this pipe.
+  const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], shell: false, env: browserSpawnEnv() });
+  child.on("error", () => {});
+  const wsUrl = await new Promise<string>((resolve, reject) => {
+    let stderr = "";
+    const deadline = setTimeout(() => {
+      child.kill();
+      reject(new Error(`browser did not expose DevTools within 10 seconds: ${executable}`));
+    }, 10_000);
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = `${stderr}${chunk.toString("utf8")}`.slice(-65_536);
+      const match = stderr.match(/^DevTools listening on (ws:\/\/\S+)$/m);
+      if (!match?.[1]) return;
+      clearTimeout(deadline);
+      try {
+        const parsed = new URL(match[1]);
+        if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost" && parsed.hostname !== "[::1]") {
+          child.kill();
+          reject(new Error("DevTools websocket is not loopback"));
+          return;
+        }
+        resolve(parsed.toString());
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    child.once("exit", () => {
+      clearTimeout(deadline);
+      reject(new Error(`browser exited before exposing DevTools: ${executable}`));
+    });
+  });
+  if (typeof child.pid === "number") launchedBrowsers.set(profileDir, { pid: child.pid, wsUrl });
+  child.once("exit", () => launchedBrowsers.delete(profileDir));
+  return { wsUrl, child, executable };
+}
+
+const INTERACTIVE_SELECTOR = "a,button,input,textarea,select,summary,[role],[onclick]";
+const SNAPSHOT_ARRAY_SCRIPT = `[...document.querySelectorAll(${JSON.stringify(INTERACTIVE_SELECTOR)})]`;
+
+const ELEMENT_HELPERS = `
+  const butlerLabelFor = (el) => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return aria.trim();
+    if (el.id) {
+      const label = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (label) return label.innerText.trim();
+    }
+    const parentLabel = el.closest('label');
+    if (parentLabel) return parentLabel.innerText.trim();
+    return String(el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || el.value || el.getAttribute('href') || el.tagName).trim();
+  };
+  const butlerRoleFor = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const inputType = (el.getAttribute('type') || '').toLowerCase();
+    let role = (el.getAttribute('role') || '').toLowerCase();
+    if (!role) {
+      if (tag === 'a') role = 'link';
+      else if (tag === 'button' || inputType === 'submit' || inputType === 'button') role = 'button';
+      else if (tag === 'select') role = 'combobox';
+      else if (tag === 'textarea' || tag === 'input') {
+        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        const credential = inputType === 'password' || ac === 'current-password' || ac === 'new-password' || ac === 'one-time-code' || ac.indexOf('cc-') === 0;
+        role = credential ? 'password' : 'textbox';
+      }
+      else role = tag;
+    }
+    return role;
+  };
+`;
+
+const SNAPSHOT_DETAILS_FUNCTION = `function() {
+  const limit = ${SNAPSHOT_LIMIT};
+  ${ELEMENT_HELPERS}
+  const visible = (el, rect) => {
+    const style = getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  };
+  const out = [];
+  for (const [domIndex, el] of this.entries()) {
+    if (out.length >= limit) break;
+    const rect = el.getBoundingClientRect();
+    if (!visible(el, rect)) continue;
+    const tag = el.tagName.toLowerCase();
+    const inputType = (el.getAttribute('type') || '').toLowerCase();
+    const value = inputType === 'password' ? (el.value ? '[masked]' : '') : (el.value || '');
+    out.push({
+      domIndex,
+      ref: String(out.length + 1),
+      role: butlerRoleFor(el),
+      label: butlerLabelFor(el).slice(0, 180),
+      kind: inputType || tag,
+      value: String(value).slice(0, 180),
+      disabled: Boolean(el.disabled),
+      checked: Boolean(el.checked),
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      inViewport: rect.bottom >= 0 && rect.right >= 0 && rect.top <= innerHeight && rect.left <= innerWidth
+    });
+  }
+  return { url: location.href, title: document.title, elements: out, total: this.length };
+}`;
+
+const VERIFY_ELEMENT_FUNCTION = `function() {
+  ${ELEMENT_HELPERS}
+  return { role: butlerRoleFor(this), label: butlerLabelFor(this).slice(0, 180), disabled: Boolean(this.disabled) };
+}`;
+
+interface SnapshotElement {
+  ref: string;
+  role: string;
+  label: string;
+  kind?: string;
+  value?: string;
+  disabled?: boolean;
+  checked?: boolean;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  inViewport?: boolean;
+  domIndex: number;
+  objectId: string;
+}
+
+interface SnapshotRecord {
+  id: string;
+  elements: Map<string, SnapshotElement>;
+  objectIds: string[];
+  arrayObjectId?: string;
+}
+
+function ipv4Blocked(address: string): boolean {
+  const parts = address.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [a] = parts;
+  if (a === 0) return true;
+  if (a === 169 && parts[1] === 254) return true;
+  if ((a ?? 0) >= 224) return true;
+  return false;
+}
+
+function ipv6Blocked(address: string): boolean {
+  const lower = address.toLowerCase().split("%")[0] ?? "";
+  if (lower === "::") return true;
+  const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped?.[1]) return ipv4Blocked(mapped[1]);
+  const firstText = lower.split(":", 1)[0] || "0";
+  const first = Number.parseInt(firstText, 16);
+  if (!Number.isFinite(first)) return true;
+  if (first >= 0xfe80 && first <= 0xfebf) return true;
+  if (first >= 0xff00) return true;
+  return false;
+}
+
+function blockedIp(address: string): boolean {
+  const version = isIP(address);
+  if (version === 4) return ipv4Blocked(address);
+  if (version === 6) return ipv6Blocked(address);
+  return true;
+}
+
+async function assertNavigable(url: URL): Promise<void> {
+  const hostname = url.hostname.replace(/^\[/, "").replace(/\]$/, "");
+  const addresses = isIP(hostname) ? [hostname] : (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
+  if (addresses.length === 0) throw new Error(`browser.navigate could not resolve ${hostname}`);
+  if (addresses.some(blockedIp)) throw new Error("browser.navigate refuses link-local, multicast, or unspecified network addresses");
+}
+
+export class BrowserController implements BrowserToolHost {
+  private cdp?: CdpClient;
+  private sessionId?: string;
+  private child: ChildProcess | undefined;
+  private snapshotRecord: SnapshotRecord | undefined;
+  private launching: Promise<void> | undefined;
+  private readonly blockedDocumentListeners = new Set<(url: string, frameId?: string) => void>();
+
+  private readonly workspace: string;
+
+  constructor(
+    workspace: string,
+    private readonly options: { headless?: boolean; profileDir?: string } = {},
+  ) {
+    this.workspace = assertWorkspace(workspace);
+  }
+
+  private async ensure(): Promise<void> {
+    if (this.cdp && this.sessionId && !this.cdp.isClosed) return;
+    if (this.cdp || this.sessionId) {
+      await this.cdp?.close().catch(() => {});
+      delete this.cdp;
+      delete this.sessionId;
+      this.snapshotRecord = undefined;
+      this.launching = undefined;
+    }
+    this.launching ??= (async () => {
+      const profileDir = this.options.profileDir ?? path.join(this.workspace, ".butler", "browser-profile");
+      const launched = await launchOrAttachBrowser(profileDir, this.options.headless ?? false);
+      const cdp = await CdpClient.connect(launched.wsUrl);
+      const created = asObject(await cdp.call("Target.createTarget", { url: "about:blank" }));
+      const targetId = created.targetId;
+      if (typeof targetId !== "string") throw new Error("Target.createTarget did not return targetId");
+      const attached = asObject(await cdp.call("Target.attachToTarget", { targetId, flatten: true }));
+      const sessionId = attached.sessionId;
+      if (typeof sessionId !== "string") throw new Error("Target.attachToTarget did not return sessionId");
+      await cdp.call("Page.enable", {}, sessionId);
+      await cdp.call("Runtime.enable", {}, sessionId);
+      cdp.onEvent((method, params, eventSessionId) => {
+        if (eventSessionId !== sessionId) return;
+        if (method === "Page.frameNavigated" || method === "Page.navigatedWithinDocument") void this.releaseSnapshot();
+        if (method === "Fetch.requestPaused") void this.handlePausedRequest(cdp, sessionId, params);
+      });
+      await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }] }, sessionId);
+      this.cdp = cdp;
+      this.sessionId = sessionId;
+      if (launched.child) this.child = launched.child;
+    })();
+    try {
+      await this.launching;
+    } catch (error) {
+      this.launching = undefined;
+      throw error;
+    }
+  }
+
+  private async connection(): Promise<{ cdp: CdpClient; sessionId: string }> {
+    await this.ensure();
+    const cdp = this.cdp;
+    const sessionId = this.sessionId;
+    if (!cdp || !sessionId || cdp.isClosed) throw new Error("DevTools connection is not open");
+    return { cdp, sessionId };
+  }
+
+  private exception(result: CdpValue, prefix: string): void {
+    const exception = asObject(result.exceptionDetails);
+    if (Object.keys(exception).length > 0) {
+      const exceptionMeta = asObject(exception.exception);
+      throw new Error(`${prefix}: ${String(exceptionMeta.description ?? exception.text ?? "unknown error")}`);
+    }
+  }
+
+  private async evaluateRaw(expression: string, returnByValue = true): Promise<CdpValue> {
+    const { cdp, sessionId } = await this.connection();
+    const result = await cdp.call(
+      "Runtime.evaluate",
+      { expression, returnByValue, awaitPromise: true },
+      sessionId,
+    );
+    this.exception(result, "page evaluation failed");
+    return asObject(result.result);
+  }
+
+  private async evaluateValue<T = unknown>(expression: string): Promise<T> {
+    const result = await this.evaluateRaw(expression, true);
+    return result.value as T;
+  }
+
+  private async releaseSnapshot(): Promise<void> {
+    const record = this.snapshotRecord;
+    if (!record) return;
+    if (this.snapshotRecord === record) this.snapshotRecord = undefined;
+    const cdp = this.cdp;
+    const sessionId = this.sessionId;
+    if (!cdp || !sessionId || cdp.isClosed) return;
+    const objectIds = [...record.objectIds, ...(record.arrayObjectId ? [record.arrayObjectId] : [])];
+    await Promise.all(objectIds.map((objectId) => cdp.call("Runtime.releaseObject", { objectId }, sessionId).catch(() => {})));
+  }
+
+  private elementObject(ref: string): string {
+    const element = this.snapshotRecord?.elements.get(ref);
+    if (!element) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+    return element.objectId;
+  }
+
+  private async callOnElement<T>(ref: string, functionDeclaration: string, args: unknown[] = []): Promise<T> {
+    const { cdp, sessionId } = await this.connection();
+    const objectId = this.elementObject(ref);
+    let result: CdpValue;
+    try {
+      result = await cdp.call(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration,
+          arguments: args.map((value) => ({ value })),
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        sessionId,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/cannot find object|object not found|stale/i.test(message)) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+      throw error;
+    }
+    this.exception(result, "element operation failed");
+    return asObject(asObject(result.result).value) as T;
+  }
+
+  private async verifyElement(ref: string, target: Target): Promise<void> {
+    const live = await this.callOnElement<{ role?: unknown; label?: unknown }>(ref, VERIFY_ELEMENT_FUNCTION);
+    if (live.role !== target.role || live.label !== target.label) {
+      throw new Error(`browser ref ${ref} changed since the snapshot; take a new snapshot`);
+    }
+  }
+
+  currentSnapshotId(): string | undefined {
+    return this.snapshotRecord?.id;
+  }
+
+  lookup(ref: string): Target | undefined {
+    const snap = this.snapshotRecord;
+    const element = snap?.elements.get(ref);
+    if (!snap || !element) return undefined;
+    return { snapshot: snap.id, ref: element.ref, role: element.role, label: element.label };
+  }
+
+  // DNS answers are re-resolved for every request. Caching verdicts across navigations
+  // would let a hostname pass once and later rebind to a blocked address.
+  private networkVerdict(url: URL): Promise<void> {
+    return assertNavigable(url);
+  }
+
+  private async handlePausedRequest(cdp: CdpClient, sessionId: string, params: CdpValue): Promise<void> {
+    const requestId = params.requestId;
+    if (typeof requestId !== "string") return;
+    const request = asObject(params.request);
+    const rawUrl = typeof request.url === "string" ? request.url : "";
+    try {
+      const url = new URL(rawUrl);
+      await this.networkVerdict(url);
+      await cdp.call("Fetch.continueRequest", { requestId }, sessionId);
+    } catch {
+      if (params.resourceType === "Document") {
+        const pausedFrameId = typeof params.frameId === "string" ? params.frameId : undefined;
+        for (const listener of this.blockedDocumentListeners) listener(rawUrl, pausedFrameId);
+      }
+      await cdp.call("Fetch.failRequest", { requestId, errorReason: "InternetDisallowed" }, sessionId).catch(() => {});
+    }
+  }
+
+  private waitForNavigation(cdp: CdpClient, sessionId: string, frameId: string): Promise<{ committed: boolean; blockedUrl?: string; timedOut?: boolean }> {
+    return new Promise((resolve) => {
+      let blockedListener: ((url: string, frameId?: string) => void) | undefined;
+      const finish = (value: { committed: boolean; blockedUrl?: string; timedOut?: boolean }): void => {
+        clearTimeout(timeout);
+        unsubscribe();
+        if (blockedListener) this.blockedDocumentListeners.delete(blockedListener);
+        resolve(value);
+      };
+      const timeout = setTimeout(() => finish({ committed: false, timedOut: true }), NAV_TIMEOUT_MS);
+      // Only a blocked main-frame navigation fails this navigation. A blocked iframe or
+      // popup document must not masquerade as the top-level outcome.
+      blockedListener = (url, blockedFrameId) => {
+        if (blockedFrameId === undefined || blockedFrameId === frameId) finish({ committed: false, blockedUrl: url });
+      };
+      this.blockedDocumentListeners.add(blockedListener);
+      const unsubscribe = cdp.onEvent((method, params, eventSessionId) => {
+        if (eventSessionId !== sessionId) return;
+        const frameMatches =
+          (method === "Page.frameNavigated" && asObject(params.frame).id === frameId) ||
+          (method === "Page.navigatedWithinDocument" && params.frameId === frameId);
+        if (!frameMatches) return;
+        finish({ committed: true });
+      });
+    });
+  }
+
+  async navigate(url: string): Promise<JsonObject> {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("browser.navigate only allows http: and https: URLs");
+    await assertNavigable(parsed);
+    const { cdp, sessionId } = await this.connection();
+    const tree = await cdp.call("Page.getFrameTree", {}, sessionId);
+    const frameId = asObject(asObject(tree.frameTree).frame).id;
+    if (typeof frameId !== "string") throw new Error("could not identify the browser frame");
+    const navigation = this.waitForNavigation(cdp, sessionId, frameId);
+    const navigateCall = cdp.call("Page.navigate", { url: parsed.toString() }, sessionId).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    const outcome = await navigation;
+    if (outcome.blockedUrl) throw new Error(`browser.navigate blocked a network address: ${outcome.blockedUrl}`);
+    if (!outcome.committed) throw new Error("navigation did not commit before the timeout");
+    const navigationResult = await navigateCall;
+    if ("error" in navigationResult) throw navigationResult.error;
+    if (typeof navigationResult.result?.errorText === "string") throw new Error(`navigation failed: ${navigationResult.result.errorText}`);
+    const deadline = Date.now() + NAV_TIMEOUT_MS;
+    let ready = "loading";
+    while (Date.now() < deadline) {
+      ready = await this.evaluateValue<string>("document.readyState").catch(() => "loading");
+      if (ready === "complete" || ready === "interactive") break;
+      await delay(100);
+    }
+    if (ready !== "complete" && ready !== "interactive") throw new Error("page did not become interactive before the timeout");
+    await this.releaseSnapshot();
+    const actualUrl = await this.evaluateValue<string>("location.href").catch(() => parsed.toString());
+    return { url: actualUrl, ready: true };
+  }
+
+  async snapshot(): Promise<JsonObject> {
+    await this.releaseSnapshot();
+    const { cdp, sessionId } = await this.connection();
+    const arrayResponse = await cdp.call(
+      "Runtime.evaluate",
+      { expression: SNAPSHOT_ARRAY_SCRIPT, returnByValue: false, awaitPromise: true },
+      sessionId,
+    );
+    this.exception(arrayResponse, "snapshot element collection failed");
+    const arrayObject = asObject(arrayResponse.result);
+    const arrayObjectId = arrayObject.objectId;
+    if (typeof arrayObjectId !== "string") throw new Error("snapshot did not retain element objects");
+
+    const detailsResponse = await cdp.call(
+      "Runtime.callFunctionOn",
+      { objectId: arrayObjectId, functionDeclaration: SNAPSHOT_DETAILS_FUNCTION, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    this.exception(detailsResponse, "snapshot extraction failed");
+    const raw = asObject(asObject(detailsResponse.result).value) as JsonObject;
+
+    const propertiesResponse = await cdp.call("Runtime.getProperties", { objectId: arrayObjectId, ownProperties: true }, sessionId);
+    const properties = Array.isArray(propertiesResponse.result) ? propertiesResponse.result : [];
+    const objectIdsByIndex = new Map<number, string>();
+    for (const rawProperty of properties) {
+      const property = asObject(rawProperty);
+      if (typeof property.name !== "string" || !/^\d+$/.test(property.name)) continue;
+      const value = asObject(property.value);
+      if (typeof value.objectId === "string") objectIdsByIndex.set(Number(property.name), value.objectId);
+    }
+
+    const rawElements = Array.isArray(raw.elements) ? (raw.elements as unknown as Array<SnapshotElement>) : [];
+    const elements: SnapshotElement[] = rawElements.map((element, index) => {
+      const objectId = objectIdsByIndex.get(element.domIndex);
+      if (!objectId) throw new Error(`snapshot could not retain element ${index + 1}`);
+      return { ...element, ref: String(index + 1), objectId };
+    });
+    const identityElements = elements.map((element) => ({
+      ref: element.ref,
+      role: element.role,
+      label: element.label,
+      kind: element.kind ?? null,
+    }));
+    const id = sha256Hex(canonicalJson({ url: raw.url ?? null, title: raw.title ?? null, elements: identityElements } as JsonValue));
+    this.snapshotRecord = {
+      id,
+      elements: new Map(elements.map((element) => [element.ref, element])),
+      objectIds: elements.map((element) => element.objectId),
+      arrayObjectId,
+    };
+    return { ...raw, elements: elements.map(({ objectId: _objectId, domIndex: _domIndex, ...element }) => element), snapshotId: id, limit: SNAPSHOT_LIMIT };
+  }
+
+  async click(ref: string): Promise<JsonObject> {
+    const target = this.lookup(ref);
+    if (!target) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+    await this.verifyElement(ref, target);
+    const point = await this.callOnElement<{ x?: number; y?: number; covered?: boolean }>(
+      ref,
+      `function() {
+        this.scrollIntoView({block:'center',inline:'center'});
+        const r = this.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return { x, y, covered: Boolean(top && top !== this && !this.contains(top)) };
+      }`,
+    );
+    if (point.covered) {
+      throw new Error(`browser ref ${ref} is covered by another element; refusing to click an element the operator cannot see`);
+    }
+    if (typeof point.x !== "number" || typeof point.y !== "number") {
+      throw new Error(`browser ref ${ref} has no clickable position`);
+    }
+    const { cdp, sessionId } = await this.connection();
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await cdp.call(
+        "Input.dispatchMouseEvent",
+        { type, x: point.x, y: point.y, button: "left", clickCount: 1 },
+        sessionId,
+      );
+    }
+    await this.releaseSnapshot();
+    await delay(150);
+    return { ref, clicked: true, invalidatedSnapshot: target.snapshot };
+  }
+
+  async fill(ref: string, text: string): Promise<JsonObject> {
+    const target = this.lookup(ref);
+    if (!target) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+    await this.verifyElement(ref, target);
+    const result = await this.callOnElement<{ value?: unknown; disabled?: boolean; readOnly?: boolean; type?: string }>(
+      ref,
+      `function(text) {
+        this.scrollIntoView({block:'center',inline:'center'});
+        this.focus();
+        const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (descriptor && descriptor.set) descriptor.set.call(this, text); else this.value = text;
+        this.dispatchEvent(new Event('input', { bubbles: true }));
+        this.dispatchEvent(new Event('change', { bubbles: true }));
+        return { value: this.value, disabled: Boolean(this.disabled), readOnly: Boolean(this.readOnly), type: this.type || this.tagName.toLowerCase() };
+      }`,
+      [text],
+    );
+    const actual = typeof result.value === "string" ? result.value : "";
+    const verified = actual === text;
+    return { ref, expected: text, actual: target.role === "password" ? "[masked]" : actual, verified, disabled: result.disabled === true, readOnly: result.readOnly === true };
+  }
+
+  async press(key: string): Promise<JsonObject> {
+    const { cdp, sessionId } = await this.connection();
+    const keyMap: Record<string, { key: string; code: string; windowsVirtualKeyCode: number; text?: string }> = {
+      enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+      tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+      escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+      backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+    };
+    const spec = keyMap[key.toLowerCase()];
+    if (!spec) throw new Error("supported keys: enter, tab, escape, backspace");
+    for (const type of ["keyDown", "keyUp"]) {
+      await cdp.call("Input.dispatchKeyEvent", { type, ...spec }, sessionId);
+    }
+    await this.releaseSnapshot();
+    await delay(120);
+    return { key: spec.key, pressed: true };
+  }
+
+  async screenshot(relativePath?: string): Promise<JsonObject> {
+    const { cdp, sessionId } = await this.connection();
+    const result = await cdp.call("Page.captureScreenshot", { format: "png" }, sessionId);
+    if (typeof result.data !== "string") throw new Error("screenshot did not return data");
+    const output = relativePath ?? path.join("screenshots", `${Date.now()}.png`);
+    const pathname = resolveInsideWorkspace(this.workspace, output);
+    if (isButlerStatePath(relativeInsideWorkspace(this.workspace, pathname))) {
+      throw new Error("screenshots cannot be written into Butler runtime state");
+    }
+    mkdirSync(path.dirname(pathname), { recursive: true });
+    writeFileSync(pathname, Buffer.from(result.data, "base64"));
+    return { path: relativeInsideWorkspace(this.workspace, pathname), bytes: Buffer.byteLength(result.data, "base64") };
+  }
+
+  async evaluate(expression: string): Promise<JsonObject> {
+    const value = await this.evaluateValue<unknown>(expression);
+    await this.releaseSnapshot();
+    return { value: value as JsonValue };
+  }
+
+  async close(): Promise<void> {
+    await this.releaseSnapshot().catch(() => {});
+    await this.cdp?.close().catch(() => {});
+    delete this.cdp;
+    delete this.sessionId;
+    this.snapshotRecord = undefined;
+    this.launching = undefined;
+    if (this.child && this.child.exitCode === null) {
+      const child = this.child;
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      child.kill();
+      await Promise.race([exited, delay(1_000)]);
+    }
+    this.child = undefined;
+  }
+}
+
+function validateRef(args: JsonObject): string {
+  const ref = requireString(args, "ref");
+  if (!/^\d+$/.test(ref)) throw new TypeError("ref must be a numeric snapshot ref");
+  return ref;
+}
+
+function browserTarget(args: JsonObject, context: { browser: BrowserToolHost }): Target | undefined {
+  try {
+    return context.browser.lookup(validateRef(args));
+  } catch {
+    return undefined;
+  }
+}
+
+export const browserNavigateTool: ToolDefinition = {
+  name: "browser.navigate",
+  description: "Navigate the dedicated Butler browser to an HTTP or HTTPS URL. Navigation can trigger network requests, so it requires approval.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["url"],
+    properties: { url: { type: "string" } },
+  },
+  validate(args) {
+    const url = requireString(args, "url");
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new TypeError("url must use http: or https:");
+  },
+  readback: (args) => `Open ${requireString(args, "url")} in the Butler browser`,
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.navigate(requireString(args, "url"));
+    return { content: `opened ${String(data.url)}`, data, untrusted: true };
+  },
+};
+
+export const browserSnapshotTool: ToolDefinition = {
+  name: "browser.snapshot",
+  description: "Read the current page as text with short-lived numeric refs for links, buttons, and fields.",
+  tier: "T0",
+  schema: { type: "object", additionalProperties: false, properties: {} },
+  validate() {},
+  readback: () => "Read the browser page",
+  async execute(_args, context): Promise<ToolResult> {
+    const data = await context.browser.snapshot();
+    const elements = Array.isArray(data.elements) ? data.elements : [];
+    const lines = [`url: ${String(data.url)}`, `title: ${String(data.title)}`, `snapshot: ${String(data.snapshotId)}`];
+    for (const element of elements.slice(0, 80) as Array<Record<string, unknown>>) {
+      lines.push(`@${String(element.ref)} ${String(element.role)} ${JSON.stringify(String(element.label ?? ""))}${element.disabled === true ? " [disabled]" : ""}`);
+    }
+    if (elements.length > 80) lines.push(`... ${elements.length - 80} more elements in structured data`);
+    return { content: lines.join("\n"), data, untrusted: true };
+  },
+};
+
+export const browserClickTool: ToolDefinition = {
+  name: "browser.click",
+  description: "Click an element by its short-lived numeric ref from browser.snapshot. The snapshot is invalidated after the click.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["ref"],
+    properties: { ref: { type: "string" } },
+  },
+  validate: (args) => void validateRef(args),
+  target: browserTarget,
+  risk(_args, context) {
+    const target = browserTarget(_args, context);
+    if (!target) return { tier: "T1", reason: "click target is unresolved" };
+    return { tier: "T1", reason: `click ${target.label}` };
+  },
+  readback(args, context) {
+    const target = browserTarget(args, context);
+    return target ? `Click "${target.label}" (${target.role})` : `Click browser ref ${validateRef(args)}`;
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.click(validateRef(args));
+    return { content: `clicked @${validateRef(args)}; snapshot invalidated`, data, untrusted: true };
+  },
+};
+
+export const browserFillTool: ToolDefinition = {
+  name: "browser.fill",
+  description: "Fill a text input or textarea by snapshot ref and verify the value by reading it back.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["ref", "text"],
+    properties: { ref: { type: "string" }, text: { type: "string", maxLength: 4000 } },
+  },
+  validate(args) {
+    validateRef(args);
+    const text = requireString(args, "text");
+    if (text.length > 4000) throw new TypeError("text is too long");
+  },
+  target: browserTarget,
+  risk(args, context) {
+    const target = browserTarget(args, context);
+    if (!target) return { tier: "T1", reason: "fill target is unresolved" };
+    if (["password", "passcode", "cvv", "cvc"].includes(target.role)) return { tier: "T3", refusal: "credentials and card security codes are never automated" };
+    return { tier: "T1", reason: `fill ${target.label}` };
+  },
+  readback(args, context) {
+    const target = browserTarget(args, context);
+    return target ? `Type ${JSON.stringify(requireString(args, "text"))} into "${target.label}"` : `Type text into browser ref ${validateRef(args)}`;
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.fill(validateRef(args), requireString(args, "text"));
+    return {
+      content: data.verified === true ? `filled @${validateRef(args)} and verified the value` : `fill verification failed for @${validateRef(args)}`,
+      data,
+      untrusted: true,
+      verified: data.verified === true,
+    };
+  },
+};
+
+export const browserPressTool: ToolDefinition = {
+  name: "browser.press",
+  description: "Press Enter, Tab, Escape, or Backspace in the browser. Enter can submit forms, so it is T2.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["key"],
+    properties: { key: { type: "string", enum: ["enter", "tab", "escape", "backspace", "Enter", "Tab", "Escape", "Backspace"] } },
+  },
+  validate: (args) => void requireString(args, "key"),
+  risk: (args) => ({ tier: requireString(args, "key").toLowerCase() === "enter" ? "T2" : "T1", reason: "key press" }),
+  readback: (args) => `Press ${requireString(args, "key")} in the browser`,
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.press(requireString(args, "key"));
+    return { content: `pressed ${requireString(args, "key")}; snapshot invalidated`, data, untrusted: true };
+  },
+};
+
+export const browserScreenshotTool: ToolDefinition = {
+  name: "browser.screenshot",
+  description: "Capture a PNG screenshot into the workspace and return its path.",
+  tier: "T0",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: { path: { type: "string" } },
+  },
+  validate: (args) => void optionalString(args, "path"),
+  readback: () => "Capture a browser screenshot",
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.screenshot(optionalString(args, "path"));
+    return { content: `screenshot saved to ${String(data.path)}`, data };
+  },
+};
+
+export const browserEvaluateTool: ToolDefinition = {
+  name: "browser.evaluate",
+  description: "Evaluate JavaScript in the page. This is powerful and always requires explicit approval.",
+  tier: "T3",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["expression"],
+    properties: { expression: { type: "string", maxLength: 8000 } },
+  },
+  validate(args) {
+    const expression = requireString(args, "expression");
+    if (expression.length > 8000) throw new TypeError("expression is too long");
+  },
+  readback: (args) => `Evaluate browser JavaScript: ${requireString(args, "expression")}`,
+  async execute(args, context): Promise<ToolResult> {
+    const data = await context.browser.evaluate(requireString(args, "expression"));
+    return { content: JSON.stringify(data.value) ?? "undefined", data, untrusted: true };
+  },
+};

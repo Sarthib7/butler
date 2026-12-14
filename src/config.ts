@@ -1,0 +1,73 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import type { ProviderConfig } from "./providers/types.js";
+import { providerConfigFromEnv } from "./providers/index.js";
+import { assertWorkspace } from "./core/workspace.js";
+
+export interface ButlerConfig {
+  workspace: string;
+  provider: ProviderConfig;
+  server: {
+    host: string;
+    port: number;
+  };
+  browser: {
+    headless: boolean;
+  };
+  policy: {
+    maxSteps: number;
+  };
+}
+
+export function defaultConfig(workspace = process.cwd()): ButlerConfig {
+  return {
+    workspace,
+    provider: providerConfigFromEnv(),
+    server: { host: "127.0.0.1", port: 4777 },
+    browser: { headless: false },
+    policy: { maxSteps: 8 },
+  };
+}
+
+function mergeConfig(base: ButlerConfig, override: Record<string, unknown>): ButlerConfig {
+  const out: ButlerConfig = structuredClone(base);
+  if (typeof override.workspace === "string") out.workspace = override.workspace;
+  if (typeof override.provider === "object" && override.provider !== null) {
+    const provider = override.provider as Record<string, unknown>;
+    const endpointChanged =
+      (typeof provider.baseUrl === "string" && provider.baseUrl !== base.provider.baseUrl) ||
+      ((provider.type === "anthropic" || provider.type === "openai-compatible") && provider.type !== base.provider.type);
+    if (provider.type === "anthropic" || provider.type === "openai-compatible") out.provider.type = provider.type;
+    if (typeof provider.baseUrl === "string") out.provider.baseUrl = provider.baseUrl;
+    if (typeof provider.model === "string") out.provider.model = provider.model;
+    if (typeof provider.apiKeyEnv === "string") out.provider.apiKeyEnv = provider.apiKeyEnv;
+    else if (provider.apiKeyEnv === null || endpointChanged) delete out.provider.apiKeyEnv;
+    if (typeof provider.maxTokens === "number") out.provider.maxTokens = provider.maxTokens;
+    if (typeof provider.temperature === "number") out.provider.temperature = provider.temperature;
+  }
+  if (typeof override.server === "object" && override.server !== null) {
+    const server = override.server as Record<string, unknown>;
+    if (typeof server.host === "string") out.server.host = server.host;
+    if (typeof server.port === "number" && Number.isInteger(server.port) && server.port >= 0 && server.port <= 65535) out.server.port = server.port;
+  }
+  if (typeof override.browser === "object" && override.browser !== null) {
+    const browser = override.browser as Record<string, unknown>;
+    if (typeof browser.headless === "boolean") out.browser.headless = browser.headless;
+  }
+  if (typeof override.policy === "object" && override.policy !== null) {
+    const policy = override.policy as Record<string, unknown>;
+    if (typeof policy.maxSteps === "number" && Number.isInteger(policy.maxSteps) && policy.maxSteps > 0 && policy.maxSteps <= 100) out.policy.maxSteps = policy.maxSteps;
+  }
+  return out;
+}
+
+export function loadConfig(explicitPath?: string): ButlerConfig {
+  const configPath = explicitPath ?? process.env.BUTLER_CONFIG ?? path.join(process.cwd(), "butler.config.json");
+  let config = defaultConfig();
+  if (existsSync(configPath)) {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    config = mergeConfig(config, parsed);
+  }
+  config.workspace = assertWorkspace(path.resolve(config.workspace));
+  return config;
+}

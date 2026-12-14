@@ -1,0 +1,178 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { requireString, type JsonObject } from "../core/canonical.js";
+import { isButlerStatePath } from "../core/policy.js";
+import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
+import { runProcess, sanitizedEnv } from "./process.js";
+import type { ToolDefinition, ToolResult } from "./types.js";
+
+function requireMac(): void {
+  if (process.platform !== "darwin") throw new Error("desktop tools currently support macOS only");
+}
+
+async function osascript(lines: string[], args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
+  const argv = ["osascript", ...lines.flatMap((line) => ["-e", line]), "--", ...args];
+  const result = await runProcess(argv, { cwd, env: sanitizedEnv(), timeoutMs: 10_000, ...(signal ? { signal } : {}) });
+  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "osascript failed");
+  return result.stdout.trim();
+}
+
+export const desktopOpenAppTool: ToolDefinition = {
+  name: "desktop.open_app",
+  description: "Open a macOS application by name using the open command.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["name"],
+    properties: { name: { type: "string", maxLength: 200 } },
+  },
+  validate(args) {
+    const name = requireString(args, "name");
+    if (name.includes("\0") || name.length > 200) throw new TypeError("invalid application name");
+  },
+  readback: (args) => `Open application ${requireString(args, "name")}`,
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const name = requireString(args, "name");
+    const result = await runProcess(["open", "-a", name], {
+      cwd: context.workspace,
+      env: sanitizedEnv(),
+      timeoutMs: 10_000,
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `could not open ${name}`);
+    return { content: `opened ${name}`, data: { name } };
+  },
+};
+
+export const desktopTypeTextTool: ToolDefinition = {
+  name: "desktop.type_text",
+  description: "Type text into the currently focused macOS application through System Events.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["text"],
+    properties: { text: { type: "string", maxLength: 4000 } },
+  },
+  validate(args) {
+    const text = requireString(args, "text");
+    if (text.includes("\0") || text.length > 4000) throw new TypeError("invalid text");
+    if (/[\r\n]/.test(text)) throw new TypeError("desktop.type_text does not accept newlines; use desktop.key_press enter explicitly");
+  },
+  readback: (args) => `Type ${JSON.stringify(requireString(args, "text"))} into the focused application`,
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const text = requireString(args, "text");
+    await osascript(
+      [
+        "on run argv",
+        "set inputText to item 1 of argv",
+        "tell application \"System Events\" to keystroke inputText",
+        "end run",
+      ],
+      [text],
+      context.workspace,
+      context.signal,
+    );
+    return { content: `typed ${text.length} characters`, data: { characters: text.length } };
+  },
+};
+
+const KEY_CODES: Record<string, number> = {
+  enter: 36,
+  tab: 48,
+  escape: 53,
+  delete: 51,
+  left: 123,
+  right: 124,
+  down: 125,
+  up: 126,
+};
+
+export const desktopKeyPressTool: ToolDefinition = {
+  name: "desktop.key_press",
+  description: "Press Enter, Tab, Escape, Delete, or an arrow key in the focused macOS application.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["key"],
+    properties: { key: { type: "string", enum: [...Object.keys(KEY_CODES), ...Object.keys(KEY_CODES).map((key) => key[0]?.toUpperCase() + key.slice(1))] } },
+  },
+  validate(args) {
+    const key = requireString(args, "key").toLowerCase();
+    if (!(key in KEY_CODES)) throw new TypeError("unsupported key");
+  },
+  risk: (args) => ({ tier: requireString(args, "key").toLowerCase() === "enter" ? "T2" : "T1", reason: "key press can submit the focused UI" }),
+  readback: (args) => `Press ${requireString(args, "key")} in the focused application`,
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const key = requireString(args, "key").toLowerCase();
+    const code = KEY_CODES[key] as number;
+    await osascript(
+      [
+        "on run argv",
+        "set keyCode to item 1 of argv as integer",
+        "tell application \"System Events\" to key code keyCode",
+        "end run",
+      ],
+      [String(code)],
+      context.workspace,
+      context.signal,
+    );
+    return { content: `pressed ${key}`, data: { key, keyCode: code } };
+  },
+};
+
+export const desktopScreenshotTool: ToolDefinition = {
+  name: "desktop.screenshot",
+  description: "Capture the macOS screen into the workspace with screencapture.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: { path: { type: "string" } },
+  },
+  validate(args) {
+    if (args.path !== undefined && typeof args.path !== "string") throw new TypeError("path must be a string");
+  },
+  readback: () => "Capture the screen",
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const output = typeof args.path === "string" ? args.path : path.join("screenshots", `desktop-${Date.now()}.png`);
+    const pathname = resolveInsideWorkspace(context.workspace, output);
+    if (isButlerStatePath(relativeInsideWorkspace(context.workspace, pathname))) {
+      throw new Error("screenshots cannot be written into Butler runtime state");
+    }
+    mkdirSync(path.dirname(pathname), { recursive: true });
+    const result = await runProcess(["/usr/sbin/screencapture", "-x", pathname], {
+      cwd: context.workspace,
+      env: sanitizedEnv(),
+      timeoutMs: 10_000,
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "screencapture failed");
+    return { content: `screenshot saved to ${relativeInsideWorkspace(context.workspace, pathname)}`, data: { path: relativeInsideWorkspace(context.workspace, pathname) } };
+  },
+};
+
+export const desktopFrontmostAppTool: ToolDefinition = {
+  name: "desktop.frontmost_app",
+  description: "Read the name of the frontmost macOS application.",
+  tier: "T0",
+  schema: { type: "object", additionalProperties: false, properties: {} },
+  validate() {},
+  readback: () => "Read the frontmost application",
+  async execute(_args, context): Promise<ToolResult> {
+    requireMac();
+    const name = await osascript(
+      ["tell application \"System Events\" to get name of first application process whose frontmost is true"],
+      [],
+      context.workspace,
+      context.signal,
+    );
+    return { content: name, data: { name }, untrusted: true };
+  },
+};

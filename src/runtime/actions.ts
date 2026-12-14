@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { capText, type JsonObject } from "../core/canonical.js";
+import { effectiveTier, proposalDigest, type Effect, type Proposal, type Stamped, type Tier } from "../core/kernel.js";
+import { argsAreTainted, refusalForArgs } from "../core/policy.js";
+import { appendTranscriptEntry, startTranscriptFile, TranscriptRecorder } from "../core/transcript.js";
+import { createToolContext, toolsByName, validateToolArgs, type RuntimeToolContext } from "../tools/registry.js";
+import type { ToolResult } from "../tools/types.js";
+import { ApprovalBroker } from "./approvals.js";
+
+export interface ActionExecution {
+  proposal: Proposal;
+  digest: string;
+  tier: Tier;
+  status: "executed" | "refused" | "declined" | "stale" | "rejected" | "failed";
+  ok: boolean;
+  output: string;
+  result?: ToolResult;
+  effects: Effect[];
+}
+
+export interface ActionRunnerOptions {
+  workspace: string;
+  broker: ApprovalBroker;
+  transcriptPath?: string;
+  headlessBrowser?: boolean;
+  browserProfileDir?: string;
+  signal?: AbortSignal;
+  taskId?: string;
+}
+
+const desktopQueue = { tail: Promise.resolve() as Promise<void> };
+
+function enqueueOn<T>(queue: { tail: Promise<void> }, work: () => Promise<T>): Promise<T> {
+  const run = queue.tail.then(work);
+  queue.tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+export class ActionRunner {
+  readonly recorder = new TranscriptRecorder();
+  readonly context: RuntimeToolContext;
+  private actionId = 1;
+  private readonly untrustedTexts: string[] = [];
+  private readonly actionScope: string;
+  private readonly browserQueue = { tail: Promise.resolve() as Promise<void> };
+  private stopped = false;
+
+  constructor(readonly options: ActionRunnerOptions) {
+    this.actionScope = options.taskId ?? randomUUID();
+    this.context = createToolContext(options.workspace, {
+      ...(options.headlessBrowser !== undefined ? { headlessBrowser: options.headlessBrowser } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.browserProfileDir ? { browserProfileDir: options.browserProfileDir } : {}),
+    });
+    if (options.transcriptPath) {
+      mkdirSync(path.dirname(options.transcriptPath), { recursive: true });
+      startTranscriptFile(options.transcriptPath, this.recorder.header());
+    }
+  }
+
+  record(event: Stamped["event"]): Effect[] {
+    const stamped: Stamped = { atMs: Date.now(), event };
+    const effects = this.recorder.feed(stamped);
+    const entry = this.recorder.entries.at(-1);
+    if (this.options.transcriptPath && entry) appendTranscriptEntry(this.options.transcriptPath, entry);
+    return effects;
+  }
+
+  private rememberUntrusted(text: string): void {
+    if (text.trim().length === 0) return;
+    this.untrustedTexts.push(capText(text, 16_384).text);
+    if (this.untrustedTexts.length > 200) this.untrustedTexts.splice(0, this.untrustedTexts.length - 200);
+  }
+
+  private async executeEffect(effect: Extract<Effect, { type: "execute" }>): Promise<{ result?: ToolResult; ok: boolean; output: string }> {
+    const tool = toolsByName.get(effect.tool);
+    if (!tool) return { ok: false, output: `unknown tool: ${effect.tool}` };
+    try {
+      const result = await tool.execute(effect.args, this.context);
+      const output = capText(result.content, 6_000).text;
+      return { result, ok: result.verified !== false, output };
+    } catch (error) {
+      return { ok: false, output: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** Validate, gate, and execute one tool call. The kernel must emit execute before any tool runs. */
+  executeToolCall(toolName: string, args: JsonObject): Promise<ActionExecution> {
+    if (toolName.startsWith("browser.")) return enqueueOn(this.browserQueue, () => this.executeToolCallInner(toolName, args));
+    if (toolName.startsWith("desktop.")) return enqueueOn(desktopQueue, () => this.executeToolCallInner(toolName, args));
+    return this.executeToolCallInner(toolName, args);
+  }
+
+  private async executeToolCallInner(toolName: string, args: JsonObject): Promise<ActionExecution> {
+    if (this.stopped || this.options.signal?.aborted) throw new Error("task stopped");
+    const actionId = this.actionId;
+    this.actionId += 1;
+    const tool = toolsByName.get(toolName);
+    if (!tool) throw new Error(`unknown tool: ${toolName}`);
+    validateToolArgs(tool, args);
+
+    const target = tool.target?.(args, this.context);
+    const hostRisk = await tool.risk?.(args, this.context);
+    let refusal = refusalForArgs(args) ?? hostRisk?.refusal;
+    if (tool.target && !target) refusal ??= "the target is not in the current snapshot; take a fresh snapshot";
+    const proposal: Proposal = {
+      id: actionId,
+      scope: this.actionScope,
+      tool: tool.name,
+      args,
+      tier: hostRisk?.tier ?? tool.tier,
+      tainted: argsAreTainted(args, this.untrustedTexts),
+      ...(refusal ? { refusal } : {}),
+      readback: await tool.readback(args, this.context),
+      ...(target ? { target } : {}),
+    };
+    const digest = proposalDigest(proposal);
+    const tier = effectiveTier(proposal);
+    const allEffects: Effect[] = [];
+    const proposeEffects = this.record({ type: "propose", proposal });
+    allEffects.push(...proposeEffects);
+
+    let status: ActionExecution["status"] = "rejected";
+    let finalResult: ToolResult | undefined;
+    let output = "";
+    let ok = false;
+
+    const runExecute = async (effect: Extract<Effect, { type: "execute" }>): Promise<void> => {
+      if (this.stopped || this.options.signal?.aborted) throw new Error("task stopped");
+      const executed = await this.executeEffect(effect);
+      finalResult = executed.result;
+      output = executed.output;
+      ok = executed.ok;
+      status = executed.ok ? "executed" : "failed";
+      if (executed.result?.untrusted) this.rememberUntrusted(executed.result.content);
+      const resultEvent: Stamped["event"] = {
+        type: "result",
+        id: effect.id,
+        ok: executed.ok,
+        output: capText(executed.output, 4_000).text,
+        ...(executed.result?.verified !== undefined ? { verified: executed.result.verified } : {}),
+      };
+      allEffects.push(...this.record(resultEvent));
+      if (effect.tool === "browser.snapshot" && executed.ok && executed.result?.data?.snapshotId) {
+        allEffects.push(...this.record({ type: "observe", snapshot: String(executed.result.data.snapshotId) }));
+      }
+    };
+
+    for (const effect of proposeEffects) {
+      if (effect.type === "execute" && effect.id === proposal.id) await runExecute(effect);
+      else if (effect.type === "refuse") {
+        status = "refused";
+        output = effect.reason;
+      } else if (effect.type === "stale") {
+        status = "stale";
+        output = "target is stale; take a fresh snapshot";
+      } else if (effect.type === "reject") {
+        status = "rejected";
+        output = effect.reason;
+      } else if (effect.type === "ask_approval") {
+        const decision = await this.options.broker.request({
+          id: effect.id,
+          digest: effect.digest,
+          readback: effect.readback,
+          tier: effect.tier,
+          needsKey: effect.needsKey,
+          ...(this.options.taskId ? { taskId: this.options.taskId } : {}),
+          createdAt: Date.now(),
+        });
+        const approvalEffects = this.record(decision.approved ? { type: "approve", digest: effect.digest, via: decision.via } : { type: "decline", digest: effect.digest });
+        allEffects.push(...approvalEffects);
+        if (!decision.approved) {
+          status = "declined";
+          output = "approval declined or timed out";
+        }
+        for (const approvalEffect of approvalEffects) {
+          if (approvalEffect.type === "execute" && approvalEffect.id === proposal.id) await runExecute(approvalEffect);
+          else if (approvalEffect.type === "reject") {
+            status = "rejected";
+            output = approvalEffect.reason;
+          } else if (approvalEffect.type === "stale") {
+            status = "stale";
+            output = "target became stale while waiting for approval";
+          }
+        }
+      }
+    }
+
+    return { proposal, digest, tier, status, ok, output, ...(finalResult ? { result: finalResult } : {}), effects: allEffects };
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.record({ type: "stop" });
+    await this.context.browser.close().catch(() => {});
+  }
+
+  async close(): Promise<void> {
+    if (!this.stopped && this.options.signal?.aborted) await this.stop().catch(() => {});
+    await this.context.close();
+  }
+}
