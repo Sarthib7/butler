@@ -38,7 +38,14 @@ export class ApprovalBroker {
   }
 
   request(request: ApprovalRequest, timeoutMs = 10 * 60_000): Promise<ApprovalDecision> {
-    if (this.pending.has(request.digest)) return Promise.resolve({ approved: false, via: "api" });
+    if (this.pending.has(request.digest)) {
+      this.events?.emit("approval.rejected", {
+        digest: request.digest,
+        reason: "an approval with the same digest is already pending",
+        ...(request.taskId ? { taskId: request.taskId } : {}),
+      });
+      return Promise.resolve({ approved: false, via: "api" });
+    }
     return new Promise((resolve) => {
       const finish = (decision: ApprovalDecision): void => {
         const entry = this.pending.get(request.digest);

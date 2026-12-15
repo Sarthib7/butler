@@ -8,6 +8,7 @@ import { publicToolSpecs } from "./tools/registry.js";
 
 const VERSION = "0.1.0";
 const BODY_LIMIT = 1024 * 1024;
+const SSE_MAX_BUFFERED_BYTES = 1024 * 1024;
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
   const body = JSON.stringify(value, null, 2);
@@ -193,24 +194,46 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       if (req.method === "GET" && url.pathname === "/v1/events") {
         // Server-sent events: the primary real-time channel for approval and task events.
         // Clients connect inbound to Butler, so there is no outbound callback surface.
+        let closed = false;
+        let unsubscribe: () => void = () => {};
+        let heartbeat: NodeJS.Timeout | undefined;
+        const cleanup = (): void => {
+          if (closed) return;
+          closed = true;
+          if (heartbeat) clearInterval(heartbeat);
+          unsubscribe();
+        };
+        res.on("error", cleanup);
+        req.on("error", cleanup);
+        res.on("close", cleanup);
+        req.on("close", cleanup);
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache",
           connection: "keep-alive",
         });
-        const send = (type: string, data: Record<string, unknown>): void => {
-          res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+        const write = (chunk: string): void => {
+          if (closed || res.destroyed || res.writableEnded) return;
+          try {
+            res.write(chunk);
+          } catch {
+            cleanup();
+            return;
+          }
+          if (res.writableLength > SSE_MAX_BUFFERED_BYTES) {
+            cleanup();
+            res.destroy();
+          }
         };
+        const send = (type: string, data: Record<string, unknown>): void => {
+          write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+        heartbeat = setInterval(() => write(": heartbeat\n\n"), 25_000);
+        heartbeat.unref();
+        unsubscribe = service.events.subscribe((event) => send(event.type, { ...event.data, atMs: event.atMs }));
         send("snapshot", {
           tasks: service.listTasks().map((task) => ({ ...task, actions: undefined })),
           approvals: service.broker.list(),
-        });
-        const unsubscribe = service.events.subscribe((event) => send(event.type, { ...event.data, atMs: event.atMs }));
-        const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 25_000);
-        heartbeat.unref();
-        req.on("close", () => {
-          clearInterval(heartbeat);
-          unsubscribe();
         });
         return;
       }

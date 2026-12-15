@@ -17,6 +17,10 @@ export class EventBus {
     };
   }
 
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
   emit(type: string, data: Record<string, unknown>): void {
     const event: ButlerEvent = { type, atMs: Date.now(), data };
     for (const listener of this.listeners) {
