@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { requireString, type JsonObject } from "../core/canonical.js";
+import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
 import { runProcess, sanitizedEnv } from "./process.js";
@@ -15,6 +15,86 @@ async function osascript(lines: string[], args: string[], cwd: string, signal?: 
   const result = await runProcess(argv, { cwd, env: sanitizedEnv(), timeoutMs: 10_000, ...(signal ? { signal } : {}) });
   if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "osascript failed");
   return result.stdout.trim();
+}
+
+async function osascriptJxa(lines: string[], args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
+  const argv = ["osascript", "-l", "JavaScript", ...lines.flatMap((line) => ["-e", line]), "--", ...args];
+  const result = await runProcess(argv, { cwd, env: sanitizedEnv(), timeoutMs: 10_000, ...(signal ? { signal } : {}) });
+  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "osascript failed");
+  return result.stdout.trim();
+}
+
+const MAX_MOUSE_COORDINATE = 100_000;
+const MAX_MOUSE_DURATION_MS = 5_000;
+const DEFAULT_MOUSE_DURATION_MS = 250;
+
+const MOUSE_JXA_LINES = [
+  "ObjC.import(\"CoreGraphics\")",
+  "ObjC.import(\"AppKit\")",
+  "ObjC.import(\"Foundation\")",
+  "ObjC.import(\"IOKit\")",
+  "function makePoint(x,y){return {x:x,y:y}}",
+  "function cursorPosition(){var event=$.CGEventCreate(null);var point=$.CGEventGetLocation(event);return {x:point.x,y:point.y}}",
+  "function insideDisplay(x,y){var screens=$.NSScreen.screens;for(var i=0;i<screens.count;i++){var screen=screens.objectAtIndex(i);var displayId=screen.deviceDescription.objectForKey(\"NSScreenNumber\").unsignedIntValue;var frame=$.CGDisplayBounds(displayId);if(x>=frame.origin.x&&x<frame.origin.x+frame.size.width&&y>=frame.origin.y&&y<frame.origin.y+frame.size.height){return true}}return false}",
+  "function requireInside(x,y){if(!insideDisplay(x,y)){throw new Error(\"point is outside the active displays\")}}",
+  "function requirePostAccess(){if(Number($.IOHIDCheckAccess(Number($.kIOHIDRequestTypePostEvent)))!==Number($.kIOHIDAccessTypeGranted)){throw new Error(\"macOS Accessibility permission is required to post mouse events\")}}",
+  "function postMoved(x,y){var event=$.CGEventCreateMouseEvent(null,$.kCGEventMouseMoved,makePoint(x,y),$.kCGMouseButtonLeft);$.CGEventPost($.kCGHIDEventTap,event)}",
+  "function movePointer(x,y,durationMs){requirePostAccess();requireInside(x,y);var start=cursorPosition();var steps=Math.max(1,Math.floor(durationMs/16));for(var step=1;step<=steps;step++){var ratio=step/steps;postMoved(start.x+(x-start.x)*ratio,start.y+(y-start.y)*ratio);if(step<steps){$.NSThread.sleepForTimeInterval(0.016)}}postMoved(x,y);$.NSThread.sleepForTimeInterval(0.03);return {start:start,end:cursorPosition()}}",
+  "function clickAt(x,y,durationMs){var movement=movePointer(x,y,durationMs);var point=makePoint(x,y);var down=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseDown,point,$.kCGMouseButtonLeft);$.CGEventPost($.kCGHIDEventTap,down);$.NSThread.sleepForTimeInterval(0.04);var up=$.CGEventCreateMouseEvent(null,$.kCGEventLeftMouseUp,point,$.kCGMouseButtonLeft);$.CGEventPost($.kCGHIDEventTap,up);$.NSThread.sleepForTimeInterval(0.03);movement.end=cursorPosition();return movement}",
+  "function run(argv){var command=String(argv[0]);if(command===\"position\"){return JSON.stringify(cursorPosition())}if(command===\"move\"){return JSON.stringify(movePointer(Number(argv[1]),Number(argv[2]),Number(argv[3])))}if(command===\"click\"){return JSON.stringify(clickAt(Number(argv[1]),Number(argv[2]),Number(argv[3])))}throw new Error(\"unknown mouse command\")}",
+];
+
+interface MousePoint {
+  x: number;
+  y: number;
+}
+
+interface MouseActionData {
+  start: MousePoint;
+  end: MousePoint;
+}
+
+function finitePoint(args: JsonObject): { x: number; y: number } {
+  const x = args.x;
+  const y = args.y;
+  if (typeof x !== "number" || !Number.isFinite(x) || Math.abs(x) > MAX_MOUSE_COORDINATE) throw new TypeError("x must be a finite screen coordinate");
+  if (typeof y !== "number" || !Number.isFinite(y) || Math.abs(y) > MAX_MOUSE_COORDINATE) throw new TypeError("y must be a finite screen coordinate");
+  return { x, y };
+}
+
+function mouseDuration(args: JsonObject): number {
+  const duration = optionalNumber(args, "durationMs") ?? DEFAULT_MOUSE_DURATION_MS;
+  if (!Number.isInteger(duration) || duration < 0 || duration > MAX_MOUSE_DURATION_MS) throw new TypeError("durationMs must be an integer from 0 to 5000");
+  return duration;
+}
+
+function validateMouseArgs(args: JsonObject): void {
+  finitePoint(args);
+  mouseDuration(args);
+}
+
+function parseMousePoint(value: unknown, name: string): MousePoint {
+  if (typeof value !== "object" || value === null) throw new Error(`mouse helper returned invalid ${name}`);
+  const point = value as { x?: unknown; y?: unknown };
+  if (typeof point.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    throw new Error(`mouse helper returned invalid ${name}`);
+  }
+  return { x: point.x, y: point.y };
+}
+
+function parseMouseAction(output: string): MouseActionData {
+  const parsed = JSON.parse(output) as { start?: unknown; end?: unknown };
+  return { start: parseMousePoint(parsed.start, "start"), end: parseMousePoint(parsed.end, "end") };
+}
+
+async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: { workspace: string; signal?: AbortSignal }): Promise<MouseActionData> {
+  requireMac();
+  const output = await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
+  return parseMouseAction(output);
+}
+
+function mouseVerified(end: MousePoint, x: number, y: number): boolean {
+  return Math.abs(end.x - x) <= 1 && Math.abs(end.y - y) <= 1;
 }
 
 export const desktopOpenAppTool: ToolDefinition = {
@@ -123,6 +203,80 @@ export const desktopKeyPressTool: ToolDefinition = {
       context.signal,
     );
     return { content: `pressed ${key}`, data: { key, keyCode: code } };
+  },
+};
+
+export const desktopMousePositionTool: ToolDefinition = {
+  name: "desktop.mouse_position",
+  description: "Read the current macOS cursor position in global screen coordinates.",
+  tier: "T0",
+  schema: { type: "object", additionalProperties: false, properties: {} },
+  validate() {},
+  readback: () => "Read the cursor position",
+  async execute(_args, context): Promise<ToolResult> {
+    requireMac();
+    const output = await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
+    const point = parseMousePoint(JSON.parse(output), "position");
+    return { content: `cursor at ${point.x},${point.y}`, data: { x: point.x, y: point.y } };
+  },
+};
+
+export const desktopMouseMoveTool: ToolDefinition = {
+  name: "desktop.mouse_move",
+  description: "Move the macOS cursor to global screen coordinates with visible smooth motion.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["x", "y"],
+    properties: {
+      x: { type: "number" },
+      y: { type: "number" },
+      durationMs: { type: "integer", minimum: 0, maximum: MAX_MOUSE_DURATION_MS },
+    },
+  },
+  validate: validateMouseArgs,
+  readback: (args) => `Move cursor to ${args.x},${args.y}`,
+  async execute(args, context): Promise<ToolResult> {
+    const { x, y } = finitePoint(args);
+    const durationMs = mouseDuration(args);
+    const action = await runMouseAction("move", x, y, durationMs, context);
+    const verified = mouseVerified(action.end, x, y);
+    return {
+      content: `cursor moved to ${action.end.x},${action.end.y}`,
+      data: { x: action.end.x, y: action.end.y, start: { x: action.start.x, y: action.start.y }, end: { x: action.end.x, y: action.end.y }, durationMs },
+      verified,
+    };
+  },
+};
+
+export const desktopMouseClickTool: ToolDefinition = {
+  name: "desktop.mouse_click",
+  description: "Move the macOS cursor to global screen coordinates and click the left mouse button.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["x", "y"],
+    properties: {
+      x: { type: "number" },
+      y: { type: "number" },
+      durationMs: { type: "integer", minimum: 0, maximum: MAX_MOUSE_DURATION_MS },
+    },
+  },
+  validate: validateMouseArgs,
+  risk: () => ({ tier: "T2", reason: "coordinate click can activate the UI under the cursor" }),
+  readback: (args) => `Move cursor to ${args.x},${args.y} and click`,
+  async execute(args, context): Promise<ToolResult> {
+    const { x, y } = finitePoint(args);
+    const durationMs = mouseDuration(args);
+    const action = await runMouseAction("click", x, y, durationMs, context);
+    const verified = mouseVerified(action.end, x, y);
+    return {
+      content: `clicked at ${action.end.x},${action.end.y}`,
+      data: { x: action.end.x, y: action.end.y, start: { x: action.start.x, y: action.start.y }, end: { x: action.end.x, y: action.end.y }, durationMs, button: "left" },
+      verified,
+    };
   },
 };
 
