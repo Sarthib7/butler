@@ -113,6 +113,15 @@ final class HUDState {
         },
         onError: { [weak self] message in
           guard let self, self.phase == .listening else { return }
+          let lower = message.lowercased()
+          if self.inConversation && (lower.contains("no speech") || lower.contains("canceled") || lower.contains("cancelled")) {
+            Task { [weak self] in
+              try? await Task.sleep(for: .milliseconds(250))
+              guard let self, self.inConversation, self.phase == .listening else { return }
+              self.beginListeningTurn()
+            }
+            return
+          }
           self.showError(message)
         }
       )
@@ -300,18 +309,20 @@ final class HUDState {
     return nil
   }
 
-  private func startBargeInListener() {
+  private func startBargeInListener(spokenReply: String) {
     guard inConversation else { return }
+    let replyLower = spokenReply.lowercased()
     Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(350))
+      try? await Task.sleep(for: .milliseconds(450))
       guard let self, self.inConversation else { return }
       if case .done = self.phase {} else if case .error = self.phase {} else { return }
       self.voice.start(
-        silenceSeconds: 1.3,
+        silenceSeconds: 2.2,
         onUpdate: { [weak self] text, level in
           guard let self, self.inConversation else { return }
           let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !clean.isEmpty {
+          let lower = clean.lowercased()
+          if !clean.isEmpty && !replyLower.contains(lower) {
             self.speaker.stop()
             self.phase = .listening
             self.transcript = clean
@@ -342,7 +353,7 @@ final class HUDState {
           self.beginListeningTurn()
         }
       }
-      startBargeInListener()
+      startBargeInListener(spokenReply: message)
     } else {
       onEdgeGlowChanged?(.off)
       speaker.speak(message)
@@ -363,7 +374,7 @@ final class HUDState {
           self.beginListeningTurn()
         }
       }
-      startBargeInListener()
+      startBargeInListener(spokenReply: message)
     } else {
       onEdgeGlowChanged?(.off)
       speaker.speak(message)

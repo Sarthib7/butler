@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
@@ -370,13 +371,26 @@ export const desktopUiTreeTool: ToolDefinition = {
   async execute(args, context): Promise<ToolResult> {
     requireMac();
     const maxElements = optionalNumber(args, "maxElements") ?? 40;
-    const output = await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
+    const helperPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
+    let output: string;
+    if (existsSync(helperPath)) {
+      const res = await runProcess([helperPath, String(maxElements)], {
+        cwd: context.workspace,
+        env: sanitizedEnv(),
+        timeoutMs: 5_000,
+        ...(context.signal ? { signal: context.signal } : {}),
+      });
+      if (res.exitCode !== 0) throw new Error(res.stderr.trim() || "butler-ax failed");
+      output = res.stdout.trim();
+    } else {
+      output = await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
+    }
     const parsed = JSON.parse(output) as { app?: string; window?: string; elements?: Array<{ role: string; label: string; x: number; y: number; w: number; h: number }> };
     const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
     const lines = elements.map((el, idx) => `${idx + 1}. [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
     const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
     return {
-      content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed; use desktop.screenshot as fallback)`,
+      content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed in the focused window)`,
       data: { app: parsed.app ?? "", window: parsed.window ?? "", count: elements.length },
       untrusted: true,
     };

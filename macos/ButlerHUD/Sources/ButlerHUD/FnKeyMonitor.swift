@@ -8,8 +8,8 @@ final class FnKeyMonitor {
   private var globalKeyMonitor: Any?
   private var localKeyMonitor: Any?
 
-  private var fnCurrentlyDown = false
-  private var fnDirty = false
+  private var comboArmed = false
+  private var comboDirty = false
 
   var onToggle: (@MainActor () -> Void)?
   var onEscapePressed: (@MainActor () -> Void)?
@@ -48,8 +48,8 @@ final class FnKeyMonitor {
   }
 
   private func handleKeyDown(keyCode: UInt16) {
-    if fnCurrentlyDown {
-      fnDirty = true
+    if comboArmed {
+      comboDirty = true
     }
     if keyCode == 53 {
       onEscapePressed?()
@@ -58,19 +58,25 @@ final class FnKeyMonitor {
 
   private func handleFlags(_ flags: NSEvent.ModifierFlags) {
     let fnDown = flags.contains(.function)
-    let otherModifiers = !flags.intersection([.command, .control, .option, .shift]).isEmpty
+    let cmdOrCtrlDown = flags.contains(.command) || flags.contains(.control)
+    let extraModifiers = !flags.intersection([.option, .shift]).isEmpty
 
-    if fnDown && !fnCurrentlyDown {
-      fnCurrentlyDown = true
-      fnDirty = otherModifiers
-    } else if fnDown && otherModifiers {
-      fnDirty = true
-    } else if !fnDown && fnCurrentlyDown {
-      let wasCleanTap = !fnDirty && !otherModifiers
-      fnCurrentlyDown = false
-      fnDirty = false
-      if wasCleanTap {
-        onToggle?()
+    if fnDown && cmdOrCtrlDown && !extraModifiers {
+      if !comboArmed {
+        comboArmed = true
+        comboDirty = false
+      }
+    } else if comboArmed {
+      if extraModifiers {
+        comboDirty = true
+      }
+      if !fnDown && !cmdOrCtrlDown {
+        let shouldFire = !comboDirty
+        comboArmed = false
+        comboDirty = false
+        if shouldFire {
+          onToggle?()
+        }
       }
     }
   }

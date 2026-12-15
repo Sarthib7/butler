@@ -63,9 +63,12 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     if trimmed.contains("ECONNREFUSED") || trimmed.contains("fetch failed") {
       return "Butler could not reach the model provider."
     }
-    let singleLine = trimmed.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-    if singleLine.count > 280 {
-      return String(singleLine.prefix(280))
+    let singleLine = trimmed
+      .replacingOccurrences(of: "[`*#_]", with: "", options: .regularExpression)
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+    let words = singleLine.split(separator: " ")
+    if words.count > 5 {
+      return words.prefix(5).joined(separator: " ")
     }
     return singleLine
   }

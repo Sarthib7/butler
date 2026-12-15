@@ -46,10 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let button = item.button {
       button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "ButlerHUD")
-      button.toolTip = "ButlerHUD: Tap Fn to start or stop conversation"
+      button.toolTip = "ButlerHUD: Press Fn+Cmd or Fn+Ctrl to start/stop"
     }
     let menu = NSMenu()
-    let hint = NSMenuItem(title: "Tap Fn to start or stop conversation a task", action: nil, keyEquivalent: "")
+    let hint = NSMenuItem(title: "Press Fn+Cmd or Fn+Ctrl to start/stop a task", action: nil, keyEquivalent: "")
     hint.isEnabled = false
     menu.addItem(hint)
     menu.addItem(NSMenuItem.separator())
