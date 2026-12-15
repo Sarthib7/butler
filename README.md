@@ -135,6 +135,9 @@ A task request may override only `model`, `maxTokens`, and `temperature`. It can
 | `desktop.open_app` | T1 | Open a macOS application |
 | `desktop.type_text` | T2 | Type text without newlines into the focused macOS application |
 | `desktop.key_press` | T1-T2 | Press a key in the focused macOS application |
+| `desktop.mouse_position` | T0 | Read the macOS cursor position |
+| `desktop.mouse_move` | T1 | Move the macOS cursor to a screen coordinate |
+| `desktop.mouse_click` | T2 | Move the macOS cursor and click the left button |
 | `desktop.screenshot` | T2 | Capture the macOS screen |
 | `desktop.frontmost_app` | T0 | Read the frontmost macOS application name |
 
@@ -188,9 +191,13 @@ Chromium DevTools has no local authentication. Butler uses a random loopback por
 
 ## Desktop limits in v0.1
 
-Current desktop support uses `osascript` and macOS system tools. It covers opening apps, typing text, a few keys, screenshots, and the frontmost app.
+Current desktop support uses `osascript` and macOS system tools. It covers opening apps, typing text, a few keys, cursor control, screenshots, and the frontmost app.
 
 `desktop.type_text` rejects CR and LF. This prevents typed text from acting as Enter in a focused terminal. Use `desktop.key_press` with `enter` when Enter is intended.
+
+Mouse coordinates are global CoreGraphics screen coordinates in points. Negative coordinates are valid when a display is left of or above the primary display. The helper checks that the target point is inside one active display before it posts events. `desktop.mouse_move` returns the start and end cursor positions. `desktop.mouse_click` moves first and then posts one left click. It is T2 because a coordinate click can activate the UI under the cursor.
+
+Mouse event posting requires macOS Accessibility permission for the terminal or app that runs Butler. If permission is missing, mouse movement and clicks fail before events are posted.
 
 Desktop screenshots are T2 because the screen can contain private data.
 

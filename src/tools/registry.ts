@@ -2,7 +2,7 @@ import type { JsonObject } from "../core/canonical.js";
 import { assertWorkspace } from "../core/workspace.js";
 import { bashTool } from "./bash.js";
 import { BrowserController, browserClickTool, browserEvaluateTool, browserFillTool, browserNavigateTool, browserPressTool, browserScreenshotTool, browserSnapshotTool } from "./browser.js";
-import { desktopFrontmostAppTool, desktopKeyPressTool, desktopOpenAppTool, desktopScreenshotTool, desktopTypeTextTool } from "./desktop.js";
+import { desktopFrontmostAppTool, desktopKeyPressTool, desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopOpenAppTool, desktopScreenshotTool, desktopTypeTextTool } from "./desktop.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "./files.js";
 import type { ToolContext, ToolDefinition } from "./types.js";
 
@@ -21,6 +21,9 @@ export const toolDefinitions: ToolDefinition[] = [
   desktopOpenAppTool,
   desktopTypeTextTool,
   desktopKeyPressTool,
+  desktopMousePositionTool,
+  desktopMouseMoveTool,
+  desktopMouseClickTool,
   desktopScreenshotTool,
   desktopFrontmostAppTool,
 ];

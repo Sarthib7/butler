@@ -11,7 +11,7 @@ import { assertWorkspace } from "../src/core/workspace.js";
 import { ActionRunner } from "../src/runtime/actions.js";
 import { ApprovalBroker } from "../src/runtime/approvals.js";
 import { ButlerService, sanitizeProviderPatch } from "../src/runtime/service.js";
-import { desktopScreenshotTool, desktopTypeTextTool } from "../src/tools/desktop.js";
+import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopScreenshotTool, desktopTypeTextTool } from "../src/tools/desktop.js";
 import { sanitizedEnv } from "../src/tools/process.js";
 
 function proposal(overrides: Partial<Proposal> = {}): Proposal {
@@ -224,6 +224,9 @@ test("subprocess environment is allowlisted", () => {
 test("desktop typing rejects newlines and sensitive screen capture needs approval", () => {
   assert.equal(desktopTypeTextTool.tier, "T2");
   assert.equal(desktopScreenshotTool.tier, "T2");
+  assert.equal(desktopMousePositionTool.tier, "T0");
+  assert.equal(desktopMouseMoveTool.tier, "T1");
+  assert.equal(desktopMouseClickTool.tier, "T2");
   assert.throws(() => desktopTypeTextTool.validate({ text: "one\ntwo" }), /does not accept newlines/);
 });
 

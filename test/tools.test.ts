@@ -6,7 +6,8 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopTypeTextTool } from "../src/tools/desktop.js";
+import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopTypeTextTool } from "../src/tools/desktop.js";
+import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
 
@@ -102,3 +103,18 @@ test("bash.run stops when the task abort signal fires", async () => {
 test("desktop.type_text validation rejects carriage returns", () => {
   assert.throws(() => desktopTypeTextTool.validate({ text: "one\rtwo" }), /does not accept newlines/);
 });
+
+test("desktop mouse validation accepts multi-display coordinates and rejects bad input", () => {
+  assert.equal(toolsByName.get("desktop.mouse_position"), desktopMousePositionTool);
+  assert.equal(toolsByName.get("desktop.mouse_move"), desktopMouseMoveTool);
+  assert.equal(toolsByName.get("desktop.mouse_click"), desktopMouseClickTool);
+  validateToolArgs(desktopMousePositionTool, {});
+  assert.throws(() => validateToolArgs(desktopMousePositionTool, { x: 1 }), /unknown argument/);
+  desktopMouseMoveTool.validate({ x: -1920, y: 1079, durationMs: 250 });
+  desktopMouseClickTool.validate({ x: 0, y: 0 });
+  assert.throws(() => desktopMouseMoveTool.validate({ x: Number.NaN, y: 10 }), /finite screen coordinate/);
+  assert.throws(() => desktopMouseMoveTool.validate({ x: 100001, y: 10 }), /finite screen coordinate/);
+  assert.throws(() => desktopMouseClickTool.validate({ x: 10, y: 10, durationMs: 5001 }), /durationMs/);
+  assert.throws(() => desktopMouseClickTool.validate({ x: 10, y: 10, durationMs: 1.5 }), /durationMs/);
+});
+
