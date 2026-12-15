@@ -17,6 +17,7 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
     let options: Options
     private(set) var machine: VZVirtualMachine?
     var onStateChange: ((VZVirtualMachine.State) -> Void)?
+    var onGuestStop: (() -> Void)?
 
     init(options: Options) {
         self.options = options
@@ -113,6 +114,7 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
         NSLog("ButlerVM: guest stopped")
+        onGuestStop?()
     }
 
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {

@@ -79,6 +79,7 @@ do {
 guard let machine = controller.machine else { exit(1) }
 
 if !args.windowed {
+    controller.onGuestStop = { exit(0) }
     RunLoop.current.run()
     exit(0)
 }
