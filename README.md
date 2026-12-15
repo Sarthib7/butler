@@ -10,10 +10,17 @@ This is v0.1 development code. The REST control plane is the primary interface. 
 
 Planned next:
 
-1. Authenticated `/v1/events` stream for approval and task events.
-2. Thin MCP adapter over the same kernel.
-3. Swift accessibility helper for full macOS desktop control.
-4. Optional TypeSafe Jev advisory guardrails. Jev will never approve, execute, or lower a risk tier.
+1. Dedicated Linux VM shell for an agent-controlled computer.
+2. Authenticated `/v1/events` stream for approval and task events.
+3. Thin MCP adapter over the same kernel.
+4. Swift accessibility helper for full macOS desktop control.
+5. Optional TypeSafe Jev advisory guardrails. Jev will never approve, execute, or lower a risk tier.
+
+## Agent computer direction
+
+The next major direction is a macOS shell app that runs a dedicated Linux VM for agents. Butler remains the control plane. The shell owns display, input, and rollback boundaries.
+
+The first slice uses Apple Virtualization.framework and Debian arm64. It is not integrated into Butler tools yet. Future `vm.*` tools must use the same kernel approval and transcript rules as existing tools. Development state is recorded in `docs/vm-slice-1.md`.
 
 ## Quick start
 
