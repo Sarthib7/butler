@@ -312,6 +312,77 @@ export const desktopScreenshotTool: ToolDefinition = {
   },
 };
 
+
+const UI_TREE_JXA_LINES = [
+  "var ROLES = { AXButton:1, AXTextField:1, AXTextArea:1, AXComboBox:1, AXPopUpButton:1, AXCheckBox:1, AXRadioButton:1, AXMenuButton:1, AXTab:1, AXLink:1, AXSearchField:1, AXMenuItem:1, AXToolbar:1 };",
+  "function run(argv) {",
+  "  var maxItems = Math.min(80, Math.max(5, Number(argv[0] || 40)));",
+  "  var se = Application(\"System Events\");",
+  "  var procs = se.processes.whose({ frontmost: true });",
+  "  if (procs.length === 0) throw new Error(\"no frontmost application\");",
+  "  var proc = procs[0];",
+  "  var appName = String(proc.name());",
+  "  var out = [];",
+  "  function walk(el, depth) {",
+  "    if (out.length >= maxItems || depth > 6) return;",
+  "    try {",
+  "      var role = String(el.role());",
+  "      var label = \"\";",
+  "      try { label = String(el.title() || el.description() || el.name() || el.help() || \"\"); } catch(e) {}",
+  "      if (label === \"null\" || label === \"undefined\") label = \"\";",
+  "      var pos = null, size = null;",
+  "      try { pos = el.position(); size = el.size(); } catch(e) {}",
+  "      if (pos && size && size[0] > 2 && size[1] > 2 && ROLES[role]) {",
+  "        out.push({ role: role.replace(/^AX/, \"\"), label: label.slice(0, 80), x: Math.round(pos[0] + size[0] / 2), y: Math.round(pos[1] + size[1] / 2), w: Math.round(size[0]), h: Math.round(size[1]) });",
+  "      }",
+  "      var children = el.uiElements();",
+  "      for (var i = 0; i < children.length && out.length < maxItems; i++) walk(children[i], depth + 1);",
+  "    } catch(e) {}",
+  "  }",
+  "  var wins = proc.windows();",
+  "  var windowTitle = \"\";",
+  "  if (wins.length > 0) {",
+  "    try { windowTitle = String(wins[0].name() || \"\"); } catch(e) {}",
+  "    walk(wins[0], 0);",
+  "  }",
+  "  return JSON.stringify({ app: appName, window: windowTitle, elements: out });",
+  "}",
+];
+
+export const desktopUiTreeTool: ToolDefinition = {
+  name: "desktop.ui_tree",
+  description: "Read visible interactive UI elements (role, label, and center x,y screen coordinates) of the frontmost macOS application window.",
+  tier: "T0",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      maxElements: { type: "integer", minimum: 5, maximum: 80 },
+    },
+  },
+  validate(args) {
+    const maxElements = optionalNumber(args, "maxElements");
+    if (maxElements !== undefined && (!Number.isInteger(maxElements) || maxElements < 5 || maxElements > 80)) {
+      throw new TypeError("maxElements must be an integer from 5 to 80");
+    }
+  },
+  readback: () => "Inspect visible UI elements in the frontmost application",
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const maxElements = optionalNumber(args, "maxElements") ?? 40;
+    const output = await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
+    const parsed = JSON.parse(output) as { app?: string; window?: string; elements?: Array<{ role: string; label: string; x: number; y: number; w: number; h: number }> };
+    const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
+    const lines = elements.map((el, idx) => `${idx + 1}. [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
+    const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
+    return {
+      content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed; use desktop.screenshot as fallback)`,
+      data: { app: parsed.app ?? "", window: parsed.window ?? "", count: elements.length },
+      untrusted: true,
+    };
+  },
+};
+
 export const desktopFrontmostAppTool: ToolDefinition = {
   name: "desktop.frontmost_app",
   description: "Read the name of the frontmost macOS application.",

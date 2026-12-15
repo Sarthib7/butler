@@ -13,9 +13,10 @@ Rules:
 - Prefer fs.read/fs.write over shell commands for file operations.
 - Use bash.run when shell behavior is needed. Explain destructive actions only through the approval prompt.
 - browser.evaluate is powerful. Use it only when structured browser tools cannot do the task.
+- When the user asks you to work with a macOS app on their screen (such as Brave, Notes, Finder, or Safari), open/focus it with desktop.open_app, inspect visible buttons and fields with desktop.ui_tree, and visibly move and click elements with desktop.mouse_move and desktop.mouse_click instead of falling back to hidden shell commands.
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 
-When the task is complete, answer concisely with what changed and how to verify it.`;
+When the task is complete, answer in one or two short natural sentences suitable for reading aloud.`;
 
 export interface AgentRunResult {
   taskId: string;
