@@ -17,7 +17,7 @@ VERIFIED: PR #1 is open for `events-stream`: `https://github.com/Sarthib7/butler
 
 VERIFIED: PR #2 is open for `vm-slice-1`: `https://github.com/Sarthib7/butler/pull/2`.
 
-VERIFIED: `vm-slice-1` commit `5cd3a12` adds the VM shell scaffold.
+VERIFIED: `vm-slice-1` commit `5cd3a12` adds the VM shell scaffold. Commit `5508bc9` then fixed the glow proof startup race. The branch is currently at `5508bc9`.
 
 VERIFIED: `bash scripts/build.sh` completed and ad-hoc signed `.build/debug/ButlerVM`.
 
@@ -101,15 +101,18 @@ UNKNOWN: whether the windowed `VZVirtualMachineView` path shows the guest correc
 
 UNKNOWN: whether input injection and screenshots work through the guest desktop. They have not been tested yet.
 
-UNKNOWN: whether the SSE hardening subagent's changes are correct. They have not been merged into `events-stream` yet.
+VERIFIED: SSE hardening commit `c99c2ba` is pushed to `events-stream`. Browser-enabled tests completed with `tests 59`, `pass 59`, `fail 0`, `skipped 0`.
+
+VERIFIED: with the SSE source reverted and the new tests kept, the slow-client test exited nonzero. Node reached the 512 MiB heap cap in about 0.88 seconds with `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`.
+
+VERIFIED: with only `src/runtime/approvals.ts` reverted, the duplicate-digest test exited nonzero at `assert.ok(rejected)`.
 
 ## Next actions
 
 1. Finish the X11 setup proof inside the guest.
 2. Restart the VM in windowed mode and confirm the display path.
 3. Prove input injection and screenshot capture.
-4. Review and push the SSE lifecycle hardening branch.
-5. Integrate VM actions behind Butler kernel tools only after the proof is stable.
+4. Integrate VM actions behind Butler kernel tools only after the proof is stable.
 
 ## Do not do yet
 
