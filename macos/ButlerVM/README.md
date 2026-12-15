@@ -2,13 +2,14 @@
 
 ButlerVM is the first macOS shell slice for a dedicated agent computer. It boots a Debian arm64 Linux guest with Apple Virtualization.framework. The app window shows the guest display and a small agent-activity glow.
 
-This is a proof slice, not a finished product. The target proof is: boot, SSH exec, display, input, screenshot, then Butler control-plane integration.
+This is a proof slice, not a finished product. The target proof is: boot, agent transport, display, input, screenshot, then Butler control-plane integration.
 
 ## Requirements
 
 - macOS 14 or newer on Apple silicon.
 - Xcode or a Swift toolchain with Virtualization.framework.
 - macOS built-ins only: `curl`, `tar`, `hdiutil`, `codesign`, `ssh-keygen`, and `ssh`.
+- Rust and rustup for the guest agent. The build uses the `aarch64-unknown-linux-musl` target and produces a static Linux binary.
 
 ## Pipeline
 
@@ -51,14 +52,34 @@ For a headless boot during development:
   --no-window
 ```
 
+Install the Rust guest agent:
+
+```bash
+bash scripts/install-guest-agent.sh
+```
+
+The script cross-compiles `rust/butler-guest` as a static aarch64 Linux binary, copies it into the guest, installs a systemd service, and starts it. The service listens on virtio-vsock port 5000.
+
+For a transport proof, boot with `--vsock-ping`. The host connects to guest port 5000, writes `ping`, and logs the expected `pong` response:
+
+```bash
+.build/debug/ButlerVM \
+  --disk ../vm-images/debian-13-generic-arm64.raw \
+  --seed ../vm-images/seed.iso \
+  --state ../vm-images/state \
+  --no-window \
+  --vsock-ping
+```
+
 ## Artifact policy
 
 Do not commit anything under these paths:
 
 - `macos/vm-images/`
 - `macos/ButlerVM/.build/`
+- `rust/**/target/`
 
-These paths can contain the Debian tarball, raw VM disk, cloud-init seed ISO, generated SSH private key, EFI variables, serial logs, and Swift build output.
+These paths can contain the Debian tarball, raw VM disk, cloud-init seed ISO, generated SSH private key, EFI variables, serial logs, Swift build output, and Rust build output.
 
 ## Security notes
 
@@ -70,7 +91,7 @@ These paths can contain the Debian tarball, raw VM disk, cloud-init seed ISO, ge
 
 ## Known limits
 
-- There is no guest agent yet. SSH is the first control channel.
+- The guest agent currently proves only the vsock transport. SSH remains the command channel until the agent protocol grows exec, input, and frame operations.
 - Linux desktop control will need a hybrid of accessibility data and coordinate-based control.
 - Network egress policy is not implemented at the VM boundary yet.
 - Android support is a later backend, not part of this slice.

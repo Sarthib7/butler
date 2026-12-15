@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import QuartzCore
 import Virtualization
@@ -25,6 +26,7 @@ struct Arguments {
     var seed: String?
     var stateDir: String
     var windowed: Bool = true
+    var vsockPing: Bool = false
 }
 
 func parseArguments() -> Arguments? {
@@ -32,6 +34,7 @@ func parseArguments() -> Arguments? {
     var seed: String?
     var stateDir: String?
     var windowed = true
+    var vsockPing = false
     var iterator = CommandLine.arguments.dropFirst().makeIterator()
     while let arg = iterator.next() {
         switch arg {
@@ -39,6 +42,7 @@ func parseArguments() -> Arguments? {
         case "--seed": seed = iterator.next()
         case "--state": stateDir = iterator.next()
         case "--no-window": windowed = false
+        case "--vsock-ping": vsockPing = true
         default:
             if arg.hasPrefix("--") {
                 FileHandle.standardError.write("unknown argument: \(arg)\n".data(using: .utf8)!)
@@ -47,14 +51,15 @@ func parseArguments() -> Arguments? {
         }
     }
     guard let disk else {
-        FileHandle.standardError.write("usage: ButlerVM --disk <raw image> [--seed <seed iso>] [--state <dir>]\n".data(using: .utf8)!)
+        FileHandle.standardError.write("usage: ButlerVM --disk <raw image> [--seed <seed iso>] [--state <dir>] [--no-window] [--vsock-ping]\n".data(using: .utf8)!)
         return nil
     }
     return Arguments(
         disk: disk,
         seed: seed,
         stateDir: stateDir ?? NSHomeDirectory() + "/.butlervm/state",
-        windowed: windowed
+        windowed: windowed,
+        vsockPing: vsockPing
     )
 }
 
@@ -77,6 +82,60 @@ do {
 }
 
 guard let machine = controller.machine else { exit(1) }
+
+@MainActor
+func runVsockPing(machine: VZVirtualMachine, attemptsLeft: Int = 90) {
+    guard let device = machine.socketDevices.first as? VZVirtioSocketDevice else {
+        FileHandle.standardError.write("ButlerVM: vsock ping failed: no socket device\n".data(using: .utf8)!)
+        return
+    }
+    device.connect(toPort: 5000) { result in
+        switch result {
+        case .success(let connection):
+            let fd = connection.fileDescriptor
+            let payload = "ping\n"
+            let written = payload.withCString { write(fd, $0, strlen($0)) }
+            if written != payload.utf8.count {
+                NSLog("ButlerVM: vsock ping failed: write returned %d", written)
+                connection.close()
+                return
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&descriptor, 1, 3000)
+            var output = ""
+            if ready > 0 {
+                var bytes = [UInt8](repeating: 0, count: 64)
+                let count = read(fd, &bytes, bytes.count)
+                if count > 0 { output = String(decoding: bytes[..<count], as: UTF8.self) }
+            }
+            NSLog("ButlerVM: vsock ping written=%d ready=%d output=%@", written, ready, output.trimmingCharacters(in: .whitespacesAndNewlines))
+            connection.close()
+        case .failure(let error):
+            if attemptsLeft > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    runVsockPing(machine: machine, attemptsLeft: attemptsLeft - 1)
+                }
+            } else {
+                FileHandle.standardError.write("ButlerVM: vsock ping failed: \(error.localizedDescription)\n".data(using: .utf8)!)
+            }
+        }
+    }
+}
+
+@MainActor
+func scheduleVsockPing(machine: VZVirtualMachine, attemptsLeft: Int = 60) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+        if machine.state == .running {
+            runVsockPing(machine: machine)
+        } else if attemptsLeft > 0 {
+            scheduleVsockPing(machine: machine, attemptsLeft: attemptsLeft - 1)
+        }
+    }
+}
+
+if args.vsockPing {
+    scheduleVsockPing(machine: machine)
+}
 
 if !args.windowed {
     controller.onGuestStop = { exit(0) }
