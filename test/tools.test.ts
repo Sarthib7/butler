@@ -6,7 +6,7 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopTypeTextTool } from "../src/tools/desktop.js";
+import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
@@ -118,3 +118,11 @@ test("desktop mouse validation accepts multi-display coordinates and rejects bad
   assert.throws(() => desktopMouseClickTool.validate({ x: 10, y: 10, durationMs: 1.5 }), /durationMs/);
 });
 
+test("desktop.ui_tree is registered and validates maxElements", () => {
+  assert.equal(toolsByName.get("desktop.ui_tree"), desktopUiTreeTool);
+  assert.equal(desktopUiTreeTool.tier, "T0");
+  validateToolArgs(desktopUiTreeTool, {});
+  validateToolArgs(desktopUiTreeTool, { maxElements: 25 });
+  assert.throws(() => desktopUiTreeTool.validate({ maxElements: 2 }), /maxElements/);
+  assert.throws(() => desktopUiTreeTool.validate({ maxElements: 100 }), /maxElements/);
+});
