@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Virtualization
 
@@ -50,6 +51,9 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
 
         // NAT networking: the guest reaches the internet, the host reaches the guest.
         let network = VZVirtioNetworkDeviceConfiguration()
+        if let address = VZMACAddress(string: "72:2c:94:7d:a8:d4") {
+            network.macAddress = address
+        }
         network.attachment = VZNATNetworkDeviceAttachment()
         config.networkDevices = [network]
 
@@ -66,11 +70,23 @@ final class VMController: NSObject, VZVirtualMachineDelegate {
 
         // Serial console to a log file: boot output and cloud-init status land here.
         let serialLogURL = options.stateDir.appendingPathComponent("serial.log")
-        if !FileManager.default.fileExists(atPath: serialLogURL.path) {
-            FileManager.default.createFile(atPath: serialLogURL.path, contents: nil)
+        let serialInputURL = options.stateDir.appendingPathComponent("serial.in")
+        if !FileManager.default.fileExists(atPath: serialInputURL.path), mkfifo(serialInputURL.path, 0o600) != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+        let serialInputFD = open(serialInputURL.path, O_RDWR | O_NONBLOCK)
+        if serialInputFD < 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let serialLogFD = open(serialLogURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+        if serialLogFD < 0 {
+            close(serialInputFD)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let serialInput = FileHandle(fileDescriptor: serialInputFD, closeOnDealloc: true)
+        let serialLog = FileHandle(fileDescriptor: serialLogFD, closeOnDealloc: true)
         let serialPort = VZVirtioConsoleDeviceSerialPortConfiguration()
-        serialPort.attachment = try VZFileSerialPortAttachment(url: serialLogURL, append: true)
+        serialPort.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: serialInput, fileHandleForWriting: serialLog)
         config.serialPorts = [serialPort]
 
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
