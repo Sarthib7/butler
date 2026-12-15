@@ -20,7 +20,7 @@ Current sprint: agent computer shell
 - [x] Guest screenshot proof, owner: implementer, evidence: `/tmp/vm-control-proof.png` is `PNG image data, 1280 x 800`.
 - [x] VM reboot stability fixes, owner: implementer, evidence: commit `eff70c5` on `vm-slice-1`.
 - [x] Kernel-gated VM tools, owner: implementer, evidence: commit `4db7b0a` on `vm-tools-1`, PR #4 open, `65 pass, 0 fail, 0 skipped`.
-- [x] Live VM tool proof, owner: implementer, evidence: `vm.exec` printed `final-exec-proof`, `vm.type` produced guest file content `final-type-proof`, `vm.click` changed active window `8388620 -> 6291468`, and `vm.screenshot` wrote a valid 1280x800 PNG.
+- [x] Live VM tool proof, owner: implementer, evidence: `vm.exec` printed `final2-exec-proof`, `vm.type` produced guest file content `final2-type-proof`, `vm.click` changed active window `6291468 -> 8388620`, and `vm.screenshot` wrote a valid 1280x800 PNG.
 
 ## In Progress
 

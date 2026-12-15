@@ -80,11 +80,11 @@ VERIFIED: reverting only the `vm.exec` T2 floor made the focused test fail with 
 VERIFIED: live Butler REST calls against the windowed VM at `192.168.64.3` produced these results:
 
 ```text
-vm.exec stdout: final-exec-proof
-guest /tmp/final-type-proof: final-type-proof
-vm.click active window change: 8388620 -> 6291468
-final-vm-shot.png: PNG image data, 1280 x 800, 8-bit/color RGB, non-interlaced
-final-vm-shot.png size: 14504 bytes
+vm.exec stdout: final2-exec-proof
+guest /tmp/final2-type-proof: final2-type-proof
+vm.click active window change: 6291468 -> 8388620
+final-vm-shot2.png: PNG image data, 1280 x 800, 8-bit/color RGB, non-interlaced
+final-vm-shot2.png size: 15215 bytes
 ```
 
 VERIFIED: `vm.type` typed the shell command into the focused guest terminal. `vm.exec` then sent Return through `xdotool key`. The file content above is the readback proof.
