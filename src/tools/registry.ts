@@ -5,6 +5,7 @@ import { BrowserController, browserClickTool, browserEvaluateTool, browserFillTo
 import { desktopFrontmostAppTool, desktopKeyPressTool, desktopOpenAppTool, desktopScreenshotTool, desktopTypeTextTool } from "./desktop.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "./files.js";
 import type { ToolContext, ToolDefinition } from "./types.js";
+import { SshVmHost, vmClickTool, vmExecTool, vmScreenshotTool, vmTypeTool } from "./vm.js";
 
 export const toolDefinitions: ToolDefinition[] = [
   bashTool,
@@ -23,6 +24,10 @@ export const toolDefinitions: ToolDefinition[] = [
   desktopKeyPressTool,
   desktopScreenshotTool,
   desktopFrontmostAppTool,
+  vmExecTool,
+  vmTypeTool,
+  vmClickTool,
+  vmScreenshotTool,
 ];
 
 export const toolsByName = new Map(toolDefinitions.map((tool) => [tool.name, tool]));
@@ -40,6 +45,7 @@ export function createToolContext(workspace: string, options: { headlessBrowser?
   return {
     workspace: workspaceReal,
     browser,
+    vm: new SshVmHost(workspaceReal),
     ...(options.signal ? { signal: options.signal } : {}),
     close: () => browser.close(),
   };

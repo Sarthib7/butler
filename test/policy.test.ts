@@ -18,6 +18,10 @@ test("bash risk classifier is conservative", () => {
   assert.equal(classifyBash("pwd").tier, "T0");
   assert.equal(classifyBash("git status").tier, "T0");
   assert.equal(classifyBash("rm -rf build").tier, "T3");
+  assert.equal(classifyBash("poweroff").tier, "T3");
+  assert.equal(classifyBash("systemctl poweroff").tier, "T3");
+  assert.equal(classifyBash("systemctl disable ssh").tier, "T3");
+  assert.equal(classifyBash("init 0").tier, "T3");
   assert.equal(classifyBash("git push origin main").tier, "T3");
   assert.equal(classifyBash("printf hello").tier, "T2");
   assert.equal(classifyBash("cat ~/.ssh/id_rsa").tier, "T3");

@@ -20,7 +20,9 @@ const destructivePatterns = [
   /\bmkfs(?:\.[a-z0-9]+)?\b/i,
   /\bdiskutil\s+erase/i,
   /\bdd\b[^\n;|&]*\bof=/i,
-  /\bshutdown\b|\breboot\b/i,
+  /\bshutdown\b|\breboot\b|\bpoweroff\b|\bhalt\b/i,
+  /\bsystemctl\s+(?:poweroff|halt|reboot|stop|disable)\b/i,
+  /\binit\s+[06]\b/i,
   /\bformat\s+[a-z]:/i,
 ];
 

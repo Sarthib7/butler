@@ -31,6 +31,7 @@ export interface ActionRunnerOptions {
 }
 
 const desktopQueue = { tail: Promise.resolve() as Promise<void> };
+const vmQueue = { tail: Promise.resolve() as Promise<void> };
 
 function enqueueOn<T>(queue: { tail: Promise<void> }, work: () => Promise<T>): Promise<T> {
   const run = queue.tail.then(work);
@@ -93,6 +94,7 @@ export class ActionRunner {
   executeToolCall(toolName: string, args: JsonObject): Promise<ActionExecution> {
     if (toolName.startsWith("browser.")) return enqueueOn(this.browserQueue, () => this.executeToolCallInner(toolName, args));
     if (toolName.startsWith("desktop.")) return enqueueOn(desktopQueue, () => this.executeToolCallInner(toolName, args));
+    if (toolName.startsWith("vm.")) return enqueueOn(vmQueue, () => this.executeToolCallInner(toolName, args));
     return this.executeToolCallInner(toolName, args);
   }
 

@@ -44,6 +44,7 @@ test("server requires token auth and serves tool metadata", async () => {
     assert.equal(authorized.status, 200);
     const body = await authorized.json() as { tools: Array<{ name: string }> };
     assert.ok(body.tools.some((tool) => tool.name === "browser.snapshot"));
+    assert.ok(body.tools.some((tool) => tool.name === "vm.exec"));
   } finally {
     await handle.close();
     rmSync(root, { recursive: true, force: true });
