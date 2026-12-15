@@ -94,15 +94,17 @@ app.activate(ignoringOtherApps: true)
 
 // Proof hook for the glow: breathe for 8 seconds once the machine reports running,
 // so the first boot already shows the ego-style agent-activity signal.
-controller.onStateChange = { state in
-    if state == .running {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            window.setAgentActive(true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                window.setAgentActive(false)
-            }
+let showGlowProof = {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        window.setAgentActive(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            window.setAgentActive(false)
         }
     }
 }
+controller.onStateChange = { state in
+    if state == .running { showGlowProof() }
+}
+if machine.state == .running { showGlowProof() }
 
 app.run()
