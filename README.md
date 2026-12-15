@@ -137,6 +137,10 @@ A task request may override only `model`, `maxTokens`, and `temperature`. It can
 | `desktop.key_press` | T1-T2 | Press a key in the focused macOS application |
 | `desktop.screenshot` | T2 | Capture the macOS screen |
 | `desktop.frontmost_app` | T0 | Read the frontmost macOS application name |
+| `vm.exec` | T2-T3 | Run shell commands inside the Butler Linux VM |
+| `vm.type` | T2 | Type text into the focused VM window |
+| `vm.click` | T2 | Click screen coordinates inside the VM |
+| `vm.screenshot` | T2 | Capture the VM screen into the workspace |
 
 Tool names use dots inside Butler. Model-facing schemas replace each dot with two `_` characters because some providers do not allow dots in function names. For example, `browser.snapshot` becomes `browser__snapshot`.
 
@@ -191,6 +195,8 @@ Chromium DevTools has no local authentication. Butler uses a random loopback por
 Current desktop support uses `osascript` and macOS system tools. It covers opening apps, typing text, a few keys, screenshots, and the frontmost app.
 
 `desktop.type_text` rejects CR and LF. This prevents typed text from acting as Enter in a focused terminal. Use `desktop.key_press` with `enter` when Enter is intended.
+
+The `vm.*` tools control the Debian VM through `macos/ButlerVM/scripts/vm-ssh.sh`. They need a prepared image and a running VM. VM shell output is untrusted. `vm.type` rejects CR and LF for the same reason as `desktop.type_text`. `vm.screenshot` writes atomically and needs `overwrite:true` before it replaces an existing file.
 
 Desktop screenshots are T2 because the screen can contain private data.
 

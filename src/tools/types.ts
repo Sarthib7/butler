@@ -1,5 +1,6 @@
 import type { JsonObject } from "../core/canonical.js";
 import type { Target, Tier } from "../core/kernel.js";
+import type { ProcessResult } from "./process.js";
 
 export interface ToolResult {
   content: string;
@@ -27,10 +28,24 @@ export interface BrowserToolHost {
   close(): Promise<void>;
 }
 
+export interface VmCallOptions {
+  timeoutMs: number;
+  maxOutputBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface VmToolHost {
+  exec(command: string, options: VmCallOptions): Promise<ProcessResult>;
+  typeText(text: string, options: VmCallOptions): Promise<ProcessResult>;
+  click(x: number, y: number, button: number, options: VmCallOptions): Promise<ProcessResult>;
+  screenshotBase64(options: VmCallOptions): Promise<ProcessResult>;
+}
+
 export interface ToolContext {
   workspace: string;
   signal?: AbortSignal;
   browser: BrowserToolHost;
+  vm: VmToolHost;
 }
 
 export interface ToolDefinition {
