@@ -4,4 +4,4 @@ dist-test/
 .butler/
 *.log
 .DS_Store
-
+macos/ButlerHUD/.build/
