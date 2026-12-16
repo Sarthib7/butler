@@ -20,6 +20,18 @@ test("instant app commands preserve the app name and strip polite prefixes", () 
   }
 });
 
+test("instant commands match only the latest request in a HUD conversation", () => {
+  const prefix = "Conversation so far:\nUser: hi\nButler: hello\n\nLatest user request:\n";
+  assert.deepEqual(matchInstantCommand(`${prefix}open Notes`), {
+    tool: "desktop.open_app", args: { name: "Notes" }, summary: "Opened Notes.",
+  });
+  assert.equal(matchInstantCommand(`${prefix}open Notes and write hello`), undefined);
+  assert.equal(matchInstantCommand(`${prefix}open Notes\nclose window`), undefined);
+  assert.deepEqual(matchInstantCommand(`${prefix}old request\n\nLatest user request:\nnew tab`, "win32")?.args, {
+    key: "t", modifiers: ["control"],
+  });
+});
+
 test("instant shortcuts match exact window, tab, and key commands", () => {
   const shortcuts = [
     ["close window", "w", ["command"], "Closed window."],
@@ -118,7 +130,7 @@ test("instant close requests kernel approval without calling the provider or pre
   assert.equal(replay.executed, 0);
 });
 
-test("an instant app command uses validated tool args and returns its summary", async (t) => {
+test("a HUD follow-up instant app command uses validated tool args and skips the provider", async (t) => {
   const workspace = mkdtempSync(path.join(tmpdir(), "butler-instant-"));
   const runner = new ActionRunner({ workspace, broker: new ApprovalBroker() });
   t.after(async () => {
@@ -130,7 +142,7 @@ test("an instant app command uses validated tool args and returns its summary", 
   const openApp = t.mock.method(desktopOpenAppTool, "execute", async (_args: JsonObject) => ({ content: "opened Notes" }));
   const agent = new AgentRunner({ provider, model: "test", actionRunner: runner, taskId: "instant-open" });
 
-  const result = await agent.run("open Notes");
+  const result = await agent.run("Conversation so far:\nUser: hi\nButler: hello\n\nLatest user request:\nopen Notes");
 
   assert.equal(chat.mock.callCount(), 0);
   assert.equal(openApp.mock.callCount(), 1);

@@ -72,7 +72,14 @@ func emitJson<T: Encodable>(_ value: T) {
   }
 }
 
-func copyAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
+func copyAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime? = nil) -> AnyObject? {
+  if let deadline {
+    let remaining = deadline - CFAbsoluteTimeGetCurrent()
+    guard remaining > 0, AXUIElementSetMessagingTimeout(el, Float(remaining)) == .success else { return nil }
+  }
+  defer {
+    if deadline != nil { AXUIElementSetMessagingTimeout(el, 0) }
+  }
   var value: CFTypeRef?
   let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
   guard err == .success, let value else { return nil }
@@ -84,24 +91,24 @@ func asAXElement(_ value: CFTypeRef?) -> AXUIElement? {
   return (value as! AXUIElement)
 }
 
-func axChildren(_ element: AXUIElement) -> [AXUIElement] {
-  return (copyAttr(element, kAXChildrenAttribute) as? [AnyObject] ?? []).compactMap { asAXElement($0) }
+func axChildren(_ element: AXUIElement, deadline: CFAbsoluteTime? = nil) -> [AXUIElement] {
+  return (copyAttr(element, kAXChildrenAttribute, deadline: deadline) as? [AnyObject] ?? []).compactMap { asAXElement($0) }
 }
 
-func stringAttr(_ el: AXUIElement, _ attr: String) -> String {
-  if let s = copyAttr(el, attr) as? String { return s }
+func stringAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime? = nil) -> String {
+  if let s = copyAttr(el, attr, deadline: deadline) as? String { return s }
   return ""
 }
 
-func pointAttr(_ el: AXUIElement, _ attr: String) -> CGPoint? {
-  guard let val = copyAttr(el, attr), CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
+func pointAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime) -> CGPoint? {
+  guard let val = copyAttr(el, attr, deadline: deadline), CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
   var pt = CGPoint.zero
   if AXValueGetValue(val as! AXValue, .cgPoint, &pt) { return pt }
   return nil
 }
 
-func sizeAttr(_ el: AXUIElement, _ attr: String) -> CGSize? {
-  guard let val = copyAttr(el, attr), CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
+func sizeAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime) -> CGSize? {
+  guard let val = copyAttr(el, attr, deadline: deadline), CFGetTypeID(val) == AXValueGetTypeID() else { return nil }
   var sz = CGSize.zero
   if AXValueGetValue(val as! AXValue, .cgSize, &sz) { return sz }
   return nil
@@ -140,16 +147,16 @@ func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CG
   requirePostAccess()
   guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
   let start = cursorPosition()
-  let steps = max(1, min(5000, max(0, durationMs)) / 16)
+  let steps = max(1, min(600, durationMs / 8))
   for step in 1...steps {
-    let ratio = Double(step) / Double(steps)
+    let t = Double(step) / Double(steps)
+    let ratio = 1 - pow(1 - t, 3)
     let pt = CGPoint(x: start.x + (target.x - start.x) * ratio, y: start.y + (target.y - start.y) * ratio)
     postMouseMoved(pt)
     if step < steps {
-      Thread.sleep(forTimeInterval: 0.016)
+      Thread.sleep(forTimeInterval: 0.008)
     }
   }
-  postMouseMoved(target)
   Thread.sleep(forTimeInterval: 0.025)
   return (start, cursorPosition())
 }
@@ -168,28 +175,31 @@ func clickAt(_ target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoin
 }
 
 func collectElements(maxItems: Int) -> (app: String, window: String, elements: [(AXUIElement, UIElementOut)]) {
+  let deadline = CFAbsoluteTimeGetCurrent() + 0.30
   guard let front = NSWorkspace.shared.frontmostApplication else {
     fail("no frontmost application")
   }
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
-  let windowEl = asAXElement(copyAttr(appEl, kAXFocusedWindowAttribute)) ?? asAXElement(copyAttr(appEl, kAXMainWindowAttribute))
-  let windowTitle = windowEl.map { stringAttr($0, kAXTitleAttribute) } ?? ""
+  let windowEl = asAXElement(copyAttr(appEl, kAXFocusedWindowAttribute, deadline: deadline))
+    ?? asAXElement(copyAttr(appEl, kAXMainWindowAttribute, deadline: deadline))
+  let windowTitle = windowEl.map { stringAttr($0, kAXTitleAttribute, deadline: deadline) } ?? ""
 
   var results: [(AXUIElement, UIElementOut)] = []
   var visited = 0
   let maxVisit = 650
 
   func walk(_ el: AXUIElement, _ depth: Int) {
-    if results.count >= maxItems || visited >= maxVisit || depth > 8 { return }
+    if results.count >= maxItems || visited >= maxVisit || depth > 8 || CFAbsoluteTimeGetCurrent() >= deadline { return }
     visited += 1
-    let role = stringAttr(el, kAXRoleAttribute)
-    if role == kAXSecureTextFieldSubrole || stringAttr(el, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return }
+    let role = stringAttr(el, kAXRoleAttribute, deadline: deadline)
+    if role == kAXSecureTextFieldSubrole || stringAttr(el, kAXSubroleAttribute, deadline: deadline) == kAXSecureTextFieldSubrole { return }
     if interactiveRoles.contains(role),
-       let pos = pointAttr(el, kAXPositionAttribute),
-       let size = sizeAttr(el, kAXSizeAttribute),
+       let pos = pointAttr(el, kAXPositionAttribute, deadline: deadline),
+       let size = sizeAttr(el, kAXSizeAttribute, deadline: deadline),
        size.width > 2 && size.height > 2 {
       let rawLabel = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
-        .lazy.map { stringAttr(el, $0) }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        .lazy.map { stringAttr(el, $0, deadline: deadline) }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+      guard CFAbsoluteTimeGetCurrent() < deadline else { return }
       let label = String(rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
       let ref = "@e\(results.count + 1)"
       let item = UIElementOut(
@@ -203,8 +213,9 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
       )
       results.append((el, item))
     }
-    for child in axChildren(el) {
-      if results.count >= maxItems || visited >= maxVisit { break }
+    if results.count >= maxItems || visited >= maxVisit { return }
+    for child in axChildren(el, deadline: deadline) {
+      if results.count >= maxItems || visited >= maxVisit || CFAbsoluteTimeGetCurrent() >= deadline { break }
       walk(child, depth + 1)
     }
   }
@@ -355,7 +366,7 @@ case "press":
   guard rawRef.hasPrefix("@e"), let index = Int(rawRef.dropFirst(2)), index >= 1, rawRef == "@e\(index)" else {
     fail("invalid element ref: \(rawRef)")
   }
-  let dur = args.count >= 3 ? (Int(args[2]) ?? 200) : 200
+  let dur = args.count >= 3 ? (Int(args[2]) ?? 180) : 180
   let collected = collectElements(maxItems: max(index, 40))
   let stale = "stale element ref @e\(index): UI changed; run desktop.ui_tree again"
   guard index <= collected.elements.count else {
