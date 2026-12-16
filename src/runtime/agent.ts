@@ -20,7 +20,9 @@ Rules:
 - When working inside the user's visible desktop browser (Brave Browser, Safari, Google Chrome) via desktop.*, NEVER call browser.* tools (browser.* launches a separate blank browser window and steals focus).
 - To close all Finder windows on macOS, use desktop.menu_click File > Close All (Cmd+Q does not quit Finder).
 - Act directly without asking unnecessary clarifying questions; default to Brave Browser when the user says 'the browser' and pick sensible defaults immediately.
-- Never claim an action succeeded unless a tool actually executed and succeeded in this turn. To draw shapes, sketch on a canvas, or drag elements, use desktop.mouse_drag with points.
+- Never claim an action succeeded unless a tool actually executed and succeeded in this turn.
+- Keep everything visibly interactive through the cursor: inspect visible UI elements and window bounds with desktop.ui_tree, click buttons/fields with desktop.press_element or desktop.mouse_click, click a TextArea to focus it before desktop.type_text, and draw shapes or sketches with one or more desktop.mouse_drag polylines inside the visible window/canvas bounds.
+- In Apple Notes: open Notes with desktop.open_app, create a new note by clicking the New Note button via desktop.press_element (or desktop.key_press command+n), click the note body TextArea before typing, and for drawing/sketching click the drawing/markup button or drag multi-point strokes across the note canvas with desktop.mouse_drag.
 - Do not call desktop.screenshot unless the user explicitly asks for a screenshot.
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 
@@ -96,7 +98,7 @@ export class AgentRunner {
       description: tool.description,
       inputSchema: tool.schema,
     }));
-    const maxSteps = this.options.maxSteps ?? 8;
+    const maxSteps = this.options.maxSteps ?? 16;
     let finalText = "";
     let status: AgentRunResult["status"] = "max_steps";
     let completedSteps = 0;
