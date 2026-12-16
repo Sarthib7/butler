@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { JsonObject } from "../core/canonical.js";
 import type { ButlerConfig } from "../config.js";
@@ -60,6 +60,95 @@ export function parseBrowserSpace(value: unknown): string | undefined {
   return value;
 }
 
+function browserSpacePath(workspace: string, space: string, createParents = false): string {
+  let dir = workspace;
+  for (const [index, segment] of [".butler", "browser-spaces", space].entries()) {
+    dir = path.join(dir, segment);
+    let entry = lstatSync(dir, { throwIfNoEntry: false });
+    if (!entry && createParents && index < 2) {
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      entry = lstatSync(dir);
+    }
+    if (entry ? !entry.isDirectory() : index < 2) throw new InvalidBrowserSpaceError("browser space path must contain only directories");
+  }
+  return dir;
+}
+
+function staleBrowserSpaceLock(lockPath: string): boolean {
+  try {
+    const fd = openSync(lockPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    let pid: unknown;
+    try {
+      const stat = fstatSync(fd);
+      const entry = lstatSync(lockPath);
+      if (!entry.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino || stat.size > 4096) return false;
+      const data = Buffer.alloc(4096);
+      const size = readSync(fd, data);
+      ({ pid } = JSON.parse(data.toString("utf8", 0, size)) as { pid: unknown });
+    } finally {
+      closeSync(fd);
+    }
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fff_ffff) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  } catch {
+    return false;
+  }
+}
+
+function acquireBrowserSpaceLock(lockPath: string, space: string, taskId: string): () => void {
+  const inUse = () => new BrowserSpaceInUseError(`browser space "${space}" is already in use`);
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const recoveryPath = `${lockPath}.recovery`;
+    let recovery: number;
+    try {
+      recovery = openSync(recoveryPath, "wx", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw inUse();
+      throw error;
+    }
+    try {
+      if (!staleBrowserSpaceLock(lockPath)) throw inUse();
+      rmSync(lockPath, { force: true });
+      try {
+        fd = openSync(lockPath, "wx", 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw inUse();
+        throw error;
+      }
+    } finally {
+      closeSync(recovery);
+      rmSync(recoveryPath, { force: true });
+    }
+  }
+  const { dev, ino } = fstatSync(fd);
+  const release = (): void => {
+    const entry = lstatSync(lockPath, { throwIfNoEntry: false });
+    if (entry?.isFile() && entry.dev === dev && entry.ino === ino) rmSync(lockPath, { force: true });
+  };
+  try {
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, taskId }));
+  } catch (error) {
+    release();
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+  return release;
+}
+
 export class ButlerService {
   private static readonly activeSpaces = new Set<string>();
   readonly broker = new ApprovalBroker();
@@ -88,16 +177,6 @@ export class ButlerService {
   startTask(options: StartTaskOptions): TaskRecord {
     if (!options.prompt.trim()) throw new Error("prompt must be non-empty");
     const space = parseBrowserSpace(options.browserSpace);
-    let spacePath: string | undefined;
-    if (space) {
-      spacePath = this.config.workspace;
-      for (const segment of [".butler", "browser-spaces", space]) {
-        spacePath = path.join(spacePath, segment);
-        const entry = lstatSync(spacePath, { throwIfNoEntry: false });
-        if (entry && !entry.isDirectory()) throw new InvalidBrowserSpaceError("browser space path must contain only directories");
-      }
-      if (ButlerService.activeSpaces.has(spacePath)) throw new BrowserSpaceInUseError(`browser space "${space}" is already in use`);
-    }
     if (this.tasks.size >= 200) {
       const finished = [...this.tasks.values()].filter((task) => task.record.endedAt).sort((a, b) => (a.record.endedAt ?? 0) - (b.record.endedAt ?? 0));
       for (const task of finished.slice(0, 50)) this.tasks.delete(task.record.id);
@@ -107,15 +186,21 @@ export class ButlerService {
     const abort = new AbortController();
     const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}) };
     const running = { record, abort };
-    if (spacePath) ButlerService.activeSpaces.add(spacePath);
+    const spacePath = space ? browserSpacePath(this.config.workspace, space, true) : undefined;
+    let releaseLock: (() => void) | undefined;
+    if (space && spacePath) {
+      if (ButlerService.activeSpaces.has(spacePath)) throw new BrowserSpaceInUseError(`browser space "${space}" is already in use`);
+      releaseLock = acquireBrowserSpaceLock(`${spacePath}.lock`, space, id);
+      ButlerService.activeSpaces.add(spacePath);
+    }
     this.tasks.set(id, running);
-    void this.runTask(running, options, spacePath).catch(() => {
+    void this.runTask(running, options, spacePath, releaseLock).catch(() => {
       // runTask records errors on the task record.
     });
     return record;
   }
 
-  private async runTask(running: RunningTask, options: StartTaskOptions, spacePath?: string): Promise<void> {
+  private async runTask(running: RunningTask, options: StartTaskOptions, spacePath?: string, releaseLock?: () => void): Promise<void> {
     const { record, abort } = running;
     const { id } = record;
     record.status = "running";
@@ -125,6 +210,7 @@ export class ButlerService {
     let actionRunner: ActionRunner | undefined;
     let status: "completed" | "failed" | "max_steps" = "failed";
     try {
+      if (record.browserSpace) browserSpacePath(this.config.workspace, record.browserSpace);
       actionRunner = new ActionRunner({
         workspace: this.config.workspace,
         broker: this.broker,
@@ -159,7 +245,14 @@ export class ButlerService {
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
       await actionRunner?.close().catch(() => {});
-      if (spacePath) ButlerService.activeSpaces.delete(spacePath);
+      try {
+        releaseLock?.();
+      } catch (error) {
+        status = "failed";
+        record.error = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (spacePath) ButlerService.activeSpaces.delete(spacePath);
+      }
       record.status = abort.signal.aborted ? "stopped" : status;
       record.endedAt = Date.now();
     }

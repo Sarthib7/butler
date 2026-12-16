@@ -36,7 +36,7 @@ export class TypeSafeJevDecider implements Decider {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)) {
       throw new Error("apiKeyEnv must be a non-empty environment variable name");
     }
-    this.endpoint = `${url.origin}${url.pathname.replace(/\/+$/, "")}/v1/systemone`;
+    this.endpoint = `${url.origin}${url.pathname.replace(/\/+$/, "").replace(/\/v1$/, "")}/v1/systemone`;
     this.model = options.model ?? "jev-latest";
     this.apiKeyEnv = apiKeyEnv;
     this.env = options.env ?? process.env;
@@ -56,6 +56,11 @@ export class TypeSafeJevDecider implements Decider {
     if (usesImages) headers["TypeSafe-Danger-Zone-Images"] = "true";
     let body: BodyInit;
     if (assets?.length) {
+      const parts = new Set(["request"]);
+      for (const { part } of assets) {
+        if (typeof part !== "string" || !part.trim() || parts.has(part)) throw new TypeError("invalid or duplicate TypeSafe Jev asset part");
+        parts.add(part);
+      }
       const form = new FormData();
       const assetsMap = Object.fromEntries(assets.map(({ id, part }) => [id, { type: "image", part }]));
       form.append("request", new Blob([JSON.stringify({ model: this.model, state, assets: assetsMap, questions })], { type: "application/json" }));
@@ -86,16 +91,20 @@ export class TypeSafeJevDecider implements Decider {
       throw new Error("TypeSafe Jev returned invalid JSON");
     }) as {
       model: string;
-      answers: Record<string, DeciderAnswer>;
+      answers: Record<string, unknown>;
       usage?: { input_tokens?: number | null; output_tokens?: number | null } | null;
     } | null;
     if (typeof parsed?.model !== "string" || !parsed.answers || typeof parsed.answers !== "object" || Array.isArray(parsed.answers)) {
       throw new Error("TypeSafe Jev returned an invalid response");
     }
+    const answers: Record<string, DeciderAnswer> = Object.fromEntries(Object.entries(parsed.answers).map(([key, answer]) => {
+      if (!validAnswer(answer)) throw new Error("TypeSafe Jev returned an invalid answer");
+      return [key, answer];
+    }));
     const { input_tokens: inputTokens, output_tokens: outputTokens } = parsed.usage ?? {};
     return {
       model: parsed.model,
-      answers: parsed.answers,
+      answers,
       ...(typeof inputTokens === "number" && typeof outputTokens === "number" ? { usage: { inputTokens, outputTokens } } : {}),
       latencyMs: performance.now() - startedAt,
     };
@@ -111,8 +120,30 @@ export interface LocatedTarget {
   latencyMs: number;
 }
 
-function inUnitInterval(value: number): boolean {
-  return Number.isFinite(value) && value >= 0 && value <= 1;
+function inUnitInterval(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validBox(value: unknown): value is BoxEdges {
+  if (!isObject(value)) return false;
+  const { left, right, top, bottom } = value;
+  return inUnitInterval(left) && inUnitInterval(right) && inUnitInterval(top) && inUnitInterval(bottom) &&
+    left < right && top < bottom;
+}
+
+function validAnswer(answer: unknown): answer is DeciderAnswer {
+  if (!isObject(answer)) return false;
+  switch (answer.type) {
+    case "choice": return typeof answer.choice === "string";
+    case "score": return typeof answer.score === "number" && Number.isFinite(answer.score);
+    case "noul": return inUnitInterval(answer.noul);
+    case "box": return inUnitInterval(answer.confidence) && validBox(answer.box);
+    default: return false;
+  }
 }
 
 export async function locateTargetWithJev(
@@ -138,8 +169,7 @@ export async function locateTargetWithJev(
   if (!inUnitInterval(visible.noul) || !inUnitInterval(target.confidence) ||
       visible.noul < minPresence || target.confidence < minConfidence) return;
   const { box, confidence } = target;
-  if (!box || ![box.left, box.right, box.top, box.bottom].every(inUnitInterval) ||
-      box.left >= box.right || box.top >= box.bottom) return;
+  if (!validBox(box)) return;
   return {
     cx: (box.left + box.right) / 2,
     cy: (box.top + box.bottom) / 2,

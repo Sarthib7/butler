@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +12,7 @@ import type { AssistantResponse, ChatProvider } from "../src/providers/types.js"
 import { ActionRunner } from "../src/runtime/actions.js";
 import { AgentRunner } from "../src/runtime/agent.js";
 import { ApprovalBroker } from "../src/runtime/approvals.js";
-import { ButlerService, type TaskRecord } from "../src/runtime/service.js";
+import { BrowserSpaceInUseError, ButlerService, type TaskRecord } from "../src/runtime/service.js";
 import { startButlerServer } from "../src/server.js";
 import { BrowserController } from "../src/tools/browser.js";
 import { desktopOpenAppTool } from "../src/tools/desktop.js";
@@ -163,6 +164,8 @@ test("browser Space rejects a concurrent task and permits later reuse", async (t
     assert.throws(() => service.startTask(options), /browser space "personal" is already in use/);
     await closing.promise;
     assert.equal(first.endedAt, undefined);
+    const lockPath = path.join(service.config.workspace, ".butler", "browser-spaces", "personal.lock");
+    assert.equal(existsSync(lockPath), true);
     assert.throws(() => service.startTask(options), /browser space "personal" is already in use/);
   } finally {
     release.resolve();
@@ -211,4 +214,70 @@ test("POST /v1/tasks returns 400 for invalid Spaces and 409 for occupied Spaces"
     if (task) await waitForTask(task);
     await server.close();
   }
+});
+
+test("browser Space rejects a lockfile owned by a live process", async (t) => {
+  const workspace = workspaceFor(t);
+  const service = new ButlerService(configFor(workspace));
+  t.after(() => service.close());
+  t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: "Done." } }] }));
+  const dir = path.join(workspace, ".butler", "browser-spaces");
+  mkdirSync(dir, { recursive: true });
+  const lockPath = path.join(dir, "shared.lock");
+  const lock = JSON.stringify({ pid: process.pid, taskId: "other" });
+  writeFileSync(lockPath, lock);
+  const check = () => service.startTask({ prompt: "Inspect the task.", browserSpace: "shared" });
+  assert.throws(check, BrowserSpaceInUseError);
+  assert.equal(readFileSync(lockPath, "utf8"), lock);
+});
+
+test("browser Space replaces a dead owner's lock and releases its own lock after close", async (t) => {
+  const workspace = workspaceFor(t);
+  const service = new ButlerService(configFor(workspace));
+  t.after(() => service.close());
+  const provider = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", () => provider.promise);
+  const dir = path.join(workspace, ".butler", "browser-spaces");
+  mkdirSync(dir, { recursive: true });
+  const lockPath = path.join(dir, "shared.lock");
+  const deadPid = 999999;
+  assert.throws(() => process.kill(deadPid, 0), { code: "ESRCH" });
+  writeFileSync(lockPath, JSON.stringify({ pid: deadPid, taskId: "stale" }));
+  const task = service.startTask({ prompt: "Inspect the task.", browserSpace: "shared" });
+  try {
+    assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")), { pid: process.pid, taskId: task.id });
+  } finally {
+    provider.resolve(Response.json({ choices: [{ message: { content: "Done." } }] }));
+    await waitForTask(task);
+  }
+  assert.equal(task.status, "completed");
+  assert.equal(existsSync(lockPath), false);
+});
+
+test("browser Space rechecks the profile path after acquiring the lock", async (t) => {
+  const workspace = workspaceFor(t);
+  const service = new ButlerService(configFor(workspace));
+  t.after(() => service.close());
+  const profile = path.join(service.config.workspace, ".butler", "browser-spaces", "shared");
+  const destination = path.join(workspace, "fixture");
+  mkdirSync(destination);
+  const originalWrite = fs.writeFileSync;
+  const stub = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof fs.writeFileSync>) => {
+    originalWrite(...args);
+    if (typeof args[0] === "number") symlinkSync(destination, profile, "junction");
+  });
+  syncBuiltinESMExports();
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: "Done." } }] }));
+  let task: TaskRecord;
+  try {
+    task = service.startTask({ prompt: "Inspect the task.", browserSpace: "shared" });
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await waitForTask(task);
+  assert.equal(task.status, "failed");
+  assert.match(task.error ?? "", /browser space path must contain only directories/);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(existsSync(`${profile}.lock`), false);
 });

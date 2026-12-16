@@ -45,6 +45,34 @@ test("Jev sends JSON for choice, score, and noul and maps response usage", async
 const image = { bytes: Uint8Array.of(0, 137, 80, 78, 71, 0).subarray(1, -1), mimeType: "image/png" } as const;
 const box = { left: 0.125, right: 0.625, top: 0.25, bottom: 0.75 };
 
+test("Jev rejects malformed answers instead of returning them to the caller", async () => {
+  for (const answer of [
+    null, { type: "choice", choice: null }, { type: "score", score: "2" },
+    { type: "noul", noul: 2 }, { type: "box", confidence: 0.9, box: { ...box, left: box.right } },
+    { type: "box", confidence: "0.9", box }, { type: "unknown" },
+  ]) {
+    const fetchImpl: typeof fetch = async () => Response.json({ model: "test", answers: { x: answer } });
+    await assert.rejects(new TypeSafeJevDecider({ env, fetchImpl }).decide(textRequest), /TypeSafe Jev returned an invalid answer/);
+  }
+});
+
+test("Jev refuses empty, reserved, or duplicate multipart parts before sending a request", async (t) => {
+  const fetchImpl = t.mock.fn<typeof fetch>(async () => Response.json({ model: "test", answers: {} }));
+  const decider = new TypeSafeJevDecider({ env, fetchImpl });
+  for (const parts of [[""], ["request"], ["screen", "screen"]]) {
+    const assets = parts.map((part, index) => ({ id: String(index), part, ...image }));
+    await assert.rejects(decider.decide({ ...textRequest, assets }), TypeError);
+  }
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
+test("Jev accepts base URLs that already end in /v1", async (t) => {
+  const fetchImpl = t.mock.fn<typeof fetch>(async () => Response.json({ model: "test", answers: {} }));
+  const decider = new TypeSafeJevDecider({ env, fetchImpl, baseUrl: "https://api.typesafe.ai/v1/" });
+  await decider.decide(textRequest);
+  assert.equal(fetchImpl.mock.calls[0]?.arguments[0], "https://api.typesafe.ai/v1/systemone");
+});
+
 test("Jev locates a visible target using two questions in one multipart request", async (t) => {
   const fetchImpl = t.mock.fn<typeof fetch>(async () => Response.json({
     model: "jev-preview",
