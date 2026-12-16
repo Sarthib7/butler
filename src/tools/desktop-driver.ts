@@ -5,6 +5,7 @@ export type UiTreeElement = { ref?: string; role: string; label: string; x: numb
 export type UiTreeResult = {
   app: string;
   window: string;
+  windowBounds?: { x: number; y: number; w: number; h: number };
   elements: UiTreeElement[];
   visualFallback?: { needed: boolean; reason?: string };
 };

@@ -1,6 +1,6 @@
 {
   "name": "butler",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A local coordination layer for computer-use agents",
   "type": "module",
   "bin": {

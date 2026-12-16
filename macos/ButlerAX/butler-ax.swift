@@ -19,9 +19,17 @@ struct VisualFallbackOut: Encodable {
   let reason: String?
 }
 
+struct WindowBoundsOut: Encodable {
+  let x: Int
+  let y: Int
+  let w: Int
+  let h: Int
+}
+
 struct TreeOut: Encodable {
   let app: String
   let window: String
+  let windowBounds: WindowBoundsOut?
   let elements: [UIElementOut]
   let visualFallback: VisualFallbackOut
 }
@@ -210,9 +218,10 @@ func dragAlong(_ points: [CGPoint], durationMs: Int) -> MouseActionOut {
   let first = points[0]
   let moved = smoothMove(to: first, durationMs: 120)
   guard !cancelled() else { fail("drag cancelled") }
-  guard abs(moved.end.x - first.x) <= 1, abs(moved.end.y - first.y) <= 1 else {
+  guard abs(moved.end.x - first.x) <= 3, abs(moved.end.y - first.y) <= 3 else {
     fail("cursor did not reach the first drag point")
   }
+  CGWarpMouseCursorPosition(first)
   guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: first, mouseButton: .left),
         let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: points[points.count - 1], mouseButton: .left)
   else { fail("could not create drag events") }
@@ -252,7 +261,7 @@ func clickAt(_ target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoin
   return (moved.start, cursorPosition())
 }
 
-func collectElements(maxItems: Int) -> (app: String, window: String, elements: [(AXUIElement, UIElementOut)]) {
+func collectElements(maxItems: Int) -> (app: String, window: String, windowBounds: WindowBoundsOut?, elements: [(AXUIElement, UIElementOut)]) {
   let deadline = CFAbsoluteTimeGetCurrent() + 0.30
   guard let front = NSWorkspace.shared.frontmostApplication else {
     fail("no frontmost application")
@@ -261,6 +270,18 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
   let windowEl = asAXElement(copyAttr(appEl, kAXFocusedWindowAttribute, deadline: deadline))
     ?? asAXElement(copyAttr(appEl, kAXMainWindowAttribute, deadline: deadline))
   let windowTitle = windowEl.map { stringAttr($0, kAXTitleAttribute, deadline: deadline) } ?? ""
+  var windowBounds: WindowBoundsOut? = nil
+  if let win = windowEl,
+     let wPos = pointAttr(win, kAXPositionAttribute, deadline: deadline),
+     let wSize = sizeAttr(win, kAXSizeAttribute, deadline: deadline),
+     wSize.width > 10, wSize.height > 10 {
+    windowBounds = WindowBoundsOut(
+      x: Int(wPos.x.rounded()),
+      y: Int(wPos.y.rounded()),
+      w: Int(wSize.width.rounded()),
+      h: Int(wSize.height.rounded())
+    )
+  }
 
   typealias Node = (element: AXUIElement, depth: Int)
   let bundleID = front.bundleIdentifier?.lowercased() ?? ""
@@ -336,7 +357,7 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
     metadata.ref = "@e\(index + 1)"
     return (element, metadata)
   }
-  return (front.localizedName ?? "unknown", windowTitle, results)
+  return (front.localizedName ?? "unknown", windowTitle, windowBounds, results)
 }
 
 func emitTree(maxItems: Int) {
@@ -345,6 +366,7 @@ func emitTree(maxItems: Int) {
   emitJson(TreeOut(
     app: collected.app,
     window: collected.window,
+    windowBounds: collected.windowBounds,
     elements: collected.elements.map { $0.1 },
     visualFallback: VisualFallbackOut(needed: sparse, reason: sparse ? "sparse_ax_tree" : nil)
   ))
@@ -507,13 +529,19 @@ case "press":
   let (el, meta) = collected.elements[index - 1]
   if args.count == 6 && (collected.app != args[3] || meta.role != args[4] || meta.label != args[5]) { fail(stale) }
   let target = CGPoint(x: Double(meta.x), y: Double(meta.y))
-  let moved = smoothMove(to: target, durationMs: dur)
-  let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
-  if err == .success {
-    emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: moved.end.x, y: moved.end.y), method: "AXPress"))
+  let focusRoles: Set<String> = ["TextArea", "TextField", "SearchField", "ComboBox"]
+  if focusRoles.contains(meta.role) {
+    let clicked = clickAt(target, durationMs: dur)
+    emitJson(MouseActionOut(start: PointOut(x: clicked.start.x, y: clicked.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
   } else {
-    let clicked = clickAt(target, durationMs: 0)
-    emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
+    let moved = smoothMove(to: target, durationMs: dur)
+    let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+    if err == .success {
+      emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: moved.end.x, y: moved.end.y), method: "AXPress"))
+    } else {
+      let clicked = clickAt(target, durationMs: 0)
+      emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
+    }
   }
 
 case "key":

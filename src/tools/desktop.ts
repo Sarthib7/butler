@@ -469,7 +469,9 @@ export const desktopUiTreeTool: ToolDefinition = {
     const { elements } = parsed;
     const visualFallbackReason = parsed.visualFallback?.reason;
     const lines = elements.map((el, idx) => `${el.ref ?? `@e${idx + 1}`} [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
-    const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
+    const wb = parsed.windowBounds;
+    const boundsTag = wb ? ` window=(${wb.x}, ${wb.y}) ${wb.w}x${wb.h}` : "";
+    const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""}${boundsTag} (${elements.length} interactive elements)`;
     return {
       content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed in the focused window)`,
       data: {
