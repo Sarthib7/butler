@@ -193,6 +193,7 @@ final class HUDState {
         pendingApproval = nil
         if activeTask != nil {
           phase = .working
+          onVisibilityChanged?(true)
           onCursorBadgeChanged?(true, Self.shortCursorTag(for: currentActionLabel))
           onEdgeGlowChanged?(.working)
         }
@@ -268,6 +269,7 @@ final class HUDState {
               break
             } else {
               phase = .working
+              onVisibilityChanged?(true)
               let tag = task.actions.isEmpty ? "THINKING" : Self.shortCursorTag(for: currentActionLabel)
               onCursorBadgeChanged?(true, tag)
               onEdgeGlowChanged?(.working)
@@ -354,7 +356,8 @@ final class HUDState {
   }
 
   private func showDone(_ message: String) {
-    phase = .done(message)
+    let words = message.split(maxSplits: 5, whereSeparator: \.isWhitespace)
+    phase = .done(words.count <= 5 ? message : words.prefix(5).joined(separator: " ") + "…")
     onVisibilityChanged?(true)
     if inConversation {
       onEdgeGlowChanged?(.listening)
