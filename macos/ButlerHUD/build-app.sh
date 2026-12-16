@@ -2,15 +2,21 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="$ROOT/.build/ButlerHUD.app"
+APP_DIR="${1:-$ROOT/.build/ButlerHUD.app}"
+EXECUTABLE="ButlerHUD"
+IDENTIFIER="ai.butler.hud"
+if [[ $# -gt 0 ]]; then
+  EXECUTABLE="Butler"
+  IDENTIFIER="ai.butler.app"
+fi
 
 swift build --package-path "$ROOT" -c release
 
 BIN_DIR="$(swift build --package-path "$ROOT" -c release --show-bin-path)"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$BIN_DIR/ButlerHUD" "$APP_DIR/Contents/MacOS/ButlerHUD"
+cp "$BIN_DIR/ButlerHUD" "$APP_DIR/Contents/MacOS/$EXECUTABLE"
 
-cat <<'PLIST' > "$APP_DIR/Contents/Info.plist"
+cat <<PLIST > "$APP_DIR/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -18,11 +24,13 @@ cat <<'PLIST' > "$APP_DIR/Contents/Info.plist"
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>ButlerHUD</string>
+  <string>$EXECUTABLE</string>
   <key>CFBundleIdentifier</key>
-  <string>ai.butler.hud</string>
+  <string>$IDENTIFIER</string>
   <key>CFBundleName</key>
-  <string>ButlerHUD</string>
+  <string>Butler</string>
+  <key>CFBundleDisplayName</key>
+  <string>Butler</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -31,13 +39,19 @@ cat <<'PLIST' > "$APP_DIR/Contents/Info.plist"
   <string>1</string>
   <key>LSUIElement</key>
   <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>ButlerHUD listens while you hold the Fn key to turn your voice into a Butler task.</string>
+  <string>Butler uses the microphone to listen to your requests.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>ButlerHUD uses on-device Apple Speech recognition while you hold the Fn key.</string>
+  <string>Butler uses Apple Speech recognition to transcribe your requests.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Butler uses Apple Events to control apps when you ask it to perform a task.</string>
 </dict>
 </plist>
 PLIST
 
-codesign --force --sign - "$APP_DIR"
+if [[ $# -eq 0 ]]; then
+  codesign --force --sign "${CODESIGN_IDENTITY:--}" "$APP_DIR"
+fi
 echo "Built $APP_DIR"

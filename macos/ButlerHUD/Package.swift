@@ -16,6 +16,7 @@ let package = Package(
         .linkedFramework("Speech"),
         .linkedFramework("AVFoundation"),
         .linkedFramework("CoreGraphics"),
+        .linkedFramework("Security"),
       ]
     ),
   ]

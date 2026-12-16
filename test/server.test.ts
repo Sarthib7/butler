@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defaultConfig } from "../src/config.js";
 import { startButlerServer } from "../src/server.js";
 
@@ -48,6 +51,37 @@ test("server requires token auth and serves tool metadata", async () => {
     await handle.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the app-managed daemon ignores workspace config and does not print its token", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-managed-"));
+  const config = path.join(root, "butler.config.json");
+  writeFileSync(config, "invalid JSON");
+  const token = "fixture-app-managed-token";
+  const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+  const child = spawn(process.execPath, [cli, "serve", "--host", "127.0.0.1", "--port", "0", "--app-managed"], {
+    cwd: root,
+    env: { ...process.env, BUTLER_CONFIG: config, BUTLER_TOKEN: token },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  });
+  let out = "";
+  let errors = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { errors += chunk; });
+  const ready = await Promise.race([
+    waitFor(() => out.match(/Butler listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]),
+    closed.then(() => { throw new Error(`Managed engine exited before readiness: ${errors}`); }),
+  ]);
+  const response = await fetch(`${ready}/v1/tools`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  await response.body?.cancel();
+  assert.doesNotMatch(out + errors, /fixture-app-managed-token|#token=/);
 });
 
 test("direct tool call passes through digest-bound approval", async () => {

@@ -46,6 +46,8 @@ struct ButlerApproval: Decodable, Sendable, Equatable {
 }
 
 private struct TaskEnvelope: Decodable { let task: ButlerTask }
+private struct TasksEnvelope: Decodable { let tasks: [ButlerTask] }
+private struct HealthEnvelope: Decodable { let ok: Bool }
 private struct ApprovalsEnvelope: Decodable { let approvals: [ButlerApproval] }
 private struct ErrorEnvelope: Decodable {
   struct Inner: Decodable { let message: String }
@@ -64,50 +66,62 @@ enum ButlerClientError: LocalizedError {
   }
 }
 
-final class ButlerClient: Sendable {
-  let baseURL: URL
+struct ButlerEndpoint: Sendable {
+  static let localURL = URL(string: "http://127.0.0.1:4777")!
+  let url: URL
   let token: String
+}
 
-  init(baseURLString: String, token: String) {
-    self.baseURL = URL(string: baseURLString) ?? URL(string: "http://127.0.0.1:4777")!
-    self.token = token
+private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
+}
+
+final class ButlerClient: Sendable {
+  private let endpoint: @Sendable () -> ButlerEndpoint
+  private static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+
+  init(endpoint: @escaping @Sendable () -> ButlerEndpoint) {
+    self.endpoint = endpoint
   }
 
-  static func fromEnvironment() -> ButlerClient {
-    let env = ProcessInfo.processInfo.environment
-    let url = env["BUTLER_URL"] ?? "http://127.0.0.1:4777"
-    let token = env["BUTLER_TOKEN"] ?? ""
-    return ButlerClient(baseURLString: url, token: token)
-  }
-
-  private func request(path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Data {
-    guard let url = URL(string: path, relativeTo: baseURL) else {
+  private func request(path: String, method: String = "GET", body: [String: Any]? = nil,
+                       timeout: TimeInterval = 10, requireStatus: Int? = nil) async throws -> Data {
+    let endpoint = endpoint()
+    guard let url = URL(string: path, relativeTo: endpoint.url) else {
       throw ButlerClientError.invalidURL
     }
     var req = URLRequest(url: url)
     req.httpMethod = method
-    req.timeoutInterval = 10
-    if !token.isEmpty {
-      req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    req.timeoutInterval = timeout
+    if path != "/health", !endpoint.token.isEmpty {
+      req.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
     }
     if let body {
       req.setValue("application/json", forHTTPHeaderField: "content-type")
       req.httpBody = try JSONSerialization.data(withJSONObject: body)
     }
-    let (data, response) = try await URLSession.shared.data(for: req)
+    let (data, response) = try await Self.session.data(for: req)
     guard let http = response as? HTTPURLResponse else {
       throw ButlerClientError.httpError(0, "No HTTP response")
     }
-    guard (200..<300).contains(http.statusCode) else {
+    guard requireStatus.map({ $0 == http.statusCode }) ?? (200..<300).contains(http.statusCode) else {
       let decoded = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
       let message = decoded?.error?.message ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-      throw ButlerClientError.httpError(http.statusCode, message)
+      throw ButlerClientError.httpError(http.statusCode, AppLogger.scrubSecrets(message))
     }
     return data
   }
 
   func health() async -> Bool {
-    (try? await request(path: "/health")) != nil
+    guard let data = try? await request(path: "/health", timeout: 0.5, requireStatus: 200) else { return false }
+    return (try? JSONDecoder().decode(HealthEnvelope.self, from: data).ok) == true
+  }
+
+  func authenticated() async -> Bool {
+    (try? await request(path: "/v1/tools", timeout: 0.5, requireStatus: 200)) != nil
   }
 
   func startTask(prompt: String, maxSteps: Int = 16, auto: Bool = true) async throws -> ButlerTask {
@@ -118,6 +132,11 @@ final class ButlerClient: Sendable {
   func getTask(id: String) async throws -> ButlerTask {
     let data = try await request(path: "/v1/tasks/\(id)")
     return try JSONDecoder().decode(TaskEnvelope.self, from: data).task
+  }
+
+  func listTasks() async throws -> [ButlerTask] {
+    let data = try await request(path: "/v1/tasks")
+    return try JSONDecoder().decode(TasksEnvelope.self, from: data).tasks
   }
 
   func stopTask(id: String) async -> Bool {

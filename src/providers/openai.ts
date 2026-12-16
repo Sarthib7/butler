@@ -64,8 +64,9 @@ export class OpenAiCompatibleProvider implements ChatProvider {
       signal: request.signal ? AbortSignal.any([AbortSignal.timeout(120_000), request.signal]) : AbortSignal.timeout(120_000),
     });
     if (!response.ok) {
-      const body = (await response.text()).slice(0, 800);
-      throw new Error(`provider returned ${response.status}: ${body}`);
+      const body = await response.text();
+      const safe = apiKey ? body.replaceAll(apiKey, "[REDACTED]") : body;
+      throw new Error(`provider returned ${response.status}: ${safe.slice(0, 800)}`);
     }
     const json = (await response.json()) as Record<string, unknown>;
     const choices = Array.isArray(json.choices) ? json.choices : [];

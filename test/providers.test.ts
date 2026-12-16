@@ -66,3 +66,23 @@ test("Anthropic provider converts assistant tool_use and tool_result blocks", as
   assert.equal(messages.at(-1)?.role, "user");
   assert.equal((messages.at(-1)?.content as Array<Record<string, unknown>>)[0]?.type, "tool_result");
 });
+
+test("provider errors redact an echoed API key before truncating the response", async (t) => {
+  const apiKeyEnv = "BUTLER_TEST_ECHOED_KEY";
+  const apiKey = "fixture-private-provider-key";
+  process.env[apiKeyEnv] = apiKey;
+  t.after(() => { delete process.env[apiKeyEnv]; });
+  const config = { baseUrl: "http://local/v1", model: "m", apiKeyEnv };
+  await withFetch(async () => new Response("x".repeat(775) + " denied " + apiKey, { status: 401 }), async () => {
+    for (const provider of [
+      new OpenAiCompatibleProvider({ ...config, type: "openai-compatible" }),
+      new AnthropicProvider({ ...config, type: "anthropic" }),
+    ]) {
+      await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error) => {
+        assert.match(error.message, /401: .*denied \[REDACTED\]/);
+        assert.doesNotMatch(error.message, /fixture-private/);
+        return true;
+      });
+    }
+  });
+});
