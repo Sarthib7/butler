@@ -65,17 +65,12 @@ struct HUDPillView: View {
           ProgressView()
             .controlSize(.small)
             .tint(.cyan)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("DRIVE // AUTO-T2")
-              .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-              .foregroundStyle(Color.cyan.opacity(0.95))
-            Text(state.currentActionLabel)
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(Color.white)
-              .lineLimit(1)
-              .truncationMode(.tail)
-              .frame(maxWidth: 320, alignment: .leading)
-          }
+          Text(state.currentActionLabel)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Color.white)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: 220, alignment: .leading)
           Spacer(minLength: 8)
           Button("Take over") {
             state.takeOver()
@@ -205,8 +200,13 @@ struct HUDPillView: View {
   }
 }
 
+@MainActor
+final class CursorBadgeModel: ObservableObject {
+  @Published var tag = "ACTIVE"
+}
+
 struct CyberpunkCursorReticleView: View {
-  let label: String
+  @ObservedObject var model: CursorBadgeModel
   @State private var spin: Double = 0
   @State private var pulse: Bool = false
 
@@ -236,38 +236,29 @@ struct CyberpunkCursorReticleView: View {
       }
       .frame(width: 32, height: 32)
 
-      HStack(spacing: 6) {
-        Text("BUTLER")
-          .font(.system(size: 9, weight: .black, design: .monospaced))
-          .foregroundStyle(Color.cyan)
-        Rectangle()
-          .fill(Color.white.opacity(0.22))
-          .frame(width: 1, height: 11)
-        Text(label)
-          .font(.system(size: 11, weight: .semibold, design: .monospaced))
-          .foregroundStyle(.white)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: 200, alignment: .leading)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 5)
-      .background(
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-          .fill(Color(red: 0.04, green: 0.05, blue: 0.09).opacity(0.92))
-          .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .strokeBorder(
-                LinearGradient(
-                  colors: [Color.cyan.opacity(0.85), Color(red: 0.85, green: 0.2, blue: 0.75).opacity(0.7)],
-                  startPoint: .leading,
-                  endPoint: .trailing
-                ),
-                lineWidth: 1
-              )
-          )
-          .shadow(color: Color.cyan.opacity(0.35), radius: 8, y: 2)
-      )
+      Text(model.tag)
+        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .frame(maxWidth: 110, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color(red: 0.04, green: 0.05, blue: 0.09).opacity(0.92))
+            .overlay(
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                  LinearGradient(
+                    colors: [Color.cyan.opacity(0.85), Color(red: 0.85, green: 0.2, blue: 0.75).opacity(0.7)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                  ),
+                  lineWidth: 1
+                )
+            )
+            .shadow(color: Color.cyan.opacity(0.35), radius: 8, y: 2)
+        )
     }
     .fixedSize()
     .onAppear {
@@ -329,12 +320,14 @@ final class HUDPanelController {
 final class CursorBadgeController {
   private let panel: NSPanel
   private let hostingView: NSHostingView<CyberpunkCursorReticleView>
+  private let model = CursorBadgeModel()
   private var followTimer: Timer?
+  private var panelSize = NSSize(width: 140, height: 32)
 
   init() {
-    hostingView = NSHostingView(rootView: CyberpunkCursorReticleView(label: ""))
+    hostingView = NSHostingView(rootView: CyberpunkCursorReticleView(model: model))
     panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 260, height: 36),
+      contentRect: NSRect(origin: .zero, size: panelSize),
       styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
       defer: false
@@ -350,15 +343,23 @@ final class CursorBadgeController {
 
   func update(visible: Bool, label: String) {
     if visible && !label.isEmpty {
-      hostingView.rootView = CyberpunkCursorReticleView(label: label)
-      updatePosition()
-      panel.orderFrontRegardless()
+      if model.tag != label {
+        model.tag = label
+        let fitting = hostingView.fittingSize
+        panelSize = NSSize(width: max(140, fitting.width), height: max(32, fitting.height))
+        panel.setContentSize(panelSize)
+        updatePosition()
+      }
       if followTimer == nil {
-        followTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-          Task { @MainActor [weak self] in
+        updatePosition()
+        panel.orderFrontRegardless()
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+          MainActor.assumeIsolated {
             self?.updatePosition()
           }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        followTimer = timer
       }
     } else {
       followTimer?.invalidate()
@@ -368,12 +369,8 @@ final class CursorBadgeController {
   }
 
   private func updatePosition() {
-    let fitting = hostingView.fittingSize
-    let width = max(120, fitting.width)
-    let height = max(32, fitting.height)
     let mouse = NSEvent.mouseLocation
-    // Center the 32x32 reticle directly over the cursor tip so the neon ring hugs the pointer
-    panel.setFrame(NSRect(x: mouse.x - 16, y: mouse.y - height / 2, width: width, height: height), display: true)
+    panel.setFrameOrigin(NSPoint(x: mouse.x - 16, y: mouse.y - panelSize.height / 2))
   }
 }
 

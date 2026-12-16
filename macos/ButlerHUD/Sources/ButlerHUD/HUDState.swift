@@ -135,10 +135,10 @@ final class HUDState {
     speaker.stop()
     hideTask?.cancel()
     transcript = trimmed
-    currentActionLabel = trimmed
+    currentActionLabel = "Thinking…"
     phase = .working
     onVisibilityChanged?(true)
-    onCursorBadgeChanged?(true, trimmed)
+    onCursorBadgeChanged?(true, "THINKING")
     onEdgeGlowChanged?(.working)
 
     let promptWithContext = buildContextualPrompt(current: trimmed)
@@ -166,6 +166,17 @@ final class HUDState {
     return "Conversation so far:\n\(recent)\n\nLatest user request:\n\(current)"
   }
 
+  private static func shortCursorTag(for text: String) -> String {
+    if text.hasPrefix("Open ") { return "OPENING" }
+    if text.hasPrefix("Press ") || text.hasPrefix("Click ") || (text.hasPrefix("Move ") && text.hasSuffix(" and click")) { return "CLICKING" }
+    if text.hasPrefix("Move ") { return "MOVING" }
+    if text.hasPrefix("Type ") { return "TYPING" }
+    if text.hasPrefix("Scroll ") { return "SCROLLING" }
+    if text.hasPrefix("Inspect ") || text.hasPrefix("Read ") { return "READING" }
+    if text.hasPrefix("Trigger ") { return "MENU" }
+    return "ACTIVE"
+  }
+
   func takeOver() {
     endConversation()
   }
@@ -182,7 +193,7 @@ final class HUDState {
         pendingApproval = nil
         if activeTask != nil {
           phase = .working
-          onCursorBadgeChanged?(true, currentActionLabel)
+          onCursorBadgeChanged?(true, Self.shortCursorTag(for: currentActionLabel))
           onEdgeGlowChanged?(.working)
         }
       } catch {
@@ -240,7 +251,7 @@ final class HUDState {
             }
           } else {
             pendingApproval = nil
-            currentActionLabel = task.latestReadback
+            currentActionLabel = task.actions.isEmpty ? "Thinking…" : task.latestReadback
             if task.isTerminal {
               onCursorBadgeChanged?(false, "")
               if task.status == "completed" {
@@ -257,7 +268,8 @@ final class HUDState {
               break
             } else {
               phase = .working
-              onCursorBadgeChanged?(true, currentActionLabel)
+              let tag = task.actions.isEmpty ? "THINKING" : Self.shortCursorTag(for: currentActionLabel)
+              onCursorBadgeChanged?(true, tag)
               onEdgeGlowChanged?(.working)
             }
           }

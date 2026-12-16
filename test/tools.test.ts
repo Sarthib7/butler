@@ -6,7 +6,7 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool, MacDesktopDriver } from "../src/tools/desktop.js";
+import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool, MacDesktopDriver, resolveMacAppName } from "../src/tools/desktop.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
@@ -159,6 +159,15 @@ test("desktop.scroll is T1 and accepts only bounded nonzero integer scroll delta
   assert.throws(() => validateToolArgs(desktopScrollTool, { dx: null }), /dx must be a finite number/);
   assert.throws(() => validateToolArgs(desktopScrollTool, { dy: -400, extra: 1 }), /unknown argument/);
   assert.match(await desktopScrollTool.readback({ dy: -400 }, context(process.cwd())), /down \(0, -400\)/);
+});
+
+test("macOS app aliases resolve to their application names", () => {
+  assert.equal(resolveMacAppName("Brave"), "Brave Browser");
+  assert.equal(resolveMacAppName(" chrome "), "Google Chrome");
+  assert.equal(resolveMacAppName("VSCode"), "Visual Studio Code");
+  assert.equal(resolveMacAppName("VS Code"), "Visual Studio Code");
+  assert.equal(resolveMacAppName("Safari"), "Safari");
+  assert.equal(resolveMacAppName("constructor"), "constructor");
 });
 
 test("macOS element presses require a fresh snapshot from the same task", async (t) => {

@@ -48,6 +48,7 @@ async function runButlerAx(args: string[], context: DesktopExecContext, timeoutM
 const MAX_MOUSE_COORDINATE = 100_000;
 const MAX_MOUSE_DURATION_MS = 5_000;
 const DEFAULT_MOUSE_DURATION_MS = 250;
+const DEFAULT_AX_PRESS_DURATION_MS = 180;
 
 const MOUSE_JXA_LINES = [
   "ObjC.import(\"CoreGraphics\")",
@@ -73,8 +74,8 @@ function finitePoint(args: JsonObject): { x: number; y: number } {
   return { x, y };
 }
 
-function mouseDuration(args: JsonObject): number {
-  const duration = optionalNumber(args, "durationMs") ?? DEFAULT_MOUSE_DURATION_MS;
+function mouseDuration(args: JsonObject, defaultDurationMs = DEFAULT_MOUSE_DURATION_MS): number {
+  const duration = optionalNumber(args, "durationMs") ?? defaultDurationMs;
   if (!Number.isInteger(duration) || duration < 0 || duration > MAX_MOUSE_DURATION_MS) throw new TypeError("durationMs must be an integer from 0 to 5000");
   return duration;
 }
@@ -460,8 +461,9 @@ export const desktopPressElementTool: ToolDefinition = {
   readback: (args) => `Press element ${requireString(args, "ref")}`,
   async execute(args, context): Promise<ToolResult> {
     const ref = requireString(args, "ref");
-    const durationMs = mouseDuration(args);
-    const { start, end, method = "AXPress" } = await desktopDriver().pressElement(ref, durationMs, context);
+    const driver = desktopDriver();
+    const durationMs = mouseDuration(args, driver.platform === "darwin" ? DEFAULT_AX_PRESS_DURATION_MS : DEFAULT_MOUSE_DURATION_MS);
+    const { start, end, method = "AXPress" } = await driver.pressElement(ref, durationMs, context);
     return {
       content: `pressed ${ref} via ${method} at ${end.x},${end.y}`,
       data: { ref, method, start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y } },
@@ -541,6 +543,18 @@ export const desktopFrontmostAppTool: ToolDefinition = {
   },
 };
 
+const MAC_APP_ALIASES: Record<string, string> = {
+  brave: "Brave Browser",
+  chrome: "Google Chrome",
+  vscode: "Visual Studio Code",
+  "vs code": "Visual Studio Code",
+};
+
+export function resolveMacAppName(name: string): string {
+  const alias = name.trim().toLowerCase();
+  return Object.hasOwn(MAC_APP_ALIASES, alias) ? MAC_APP_ALIASES[alias] ?? name : name;
+}
+
 export class MacDesktopDriver implements DesktopDriver {
   readonly platform = "darwin";
   private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
@@ -549,7 +563,7 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async openApp(name: string, context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
-    const result = await runProcess(["open", "-a", name], {
+    const result = await runProcess(["open", "-a", resolveMacAppName(name)], {
       cwd: context.workspace,
       env: sanitizedEnv(),
       timeoutMs: 10_000,

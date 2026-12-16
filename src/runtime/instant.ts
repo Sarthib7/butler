@@ -13,8 +13,11 @@ function keyPress(key: string, summary: string, modifiers?: string[]): InstantCo
 }
 
 export function matchInstantCommand(prompt: string, platform: NodeJS.Platform = process.platform): InstantCommand | undefined {
-  if (/[,;\r\n]/.test(prompt)) return;
-  const command = prompt.trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "").trimEnd()
+  const marker = "\n\nLatest user request:\n";
+  const index = prompt.lastIndexOf(marker);
+  const request = index === -1 ? prompt : prompt.slice(index + marker.length);
+  if (/[,;\r\n]/.test(request)) return;
+  const command = request.trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "").trimEnd()
     .replace(/^(?:(?:hey butler|butler|please|can you|could you) )+/i, "");
   if (/ (?:and|then) /i.test(command)) return;
 
