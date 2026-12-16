@@ -39,9 +39,16 @@ test("instant shortcuts match exact window, tab, and key commands", () => {
     ["press tab", "tab", undefined, "Pressed tab."],
   ] as const;
   for (const [prompt, key, modifiers, summary] of shortcuts) {
-    assert.deepEqual(matchInstantCommand(prompt), {
+    assert.deepEqual(matchInstantCommand(prompt, "darwin"), {
       tool: "desktop.key_press", args: modifiers ? { key, modifiers } : { key }, summary,
     }, prompt);
+  }
+});
+
+test("instant window and tab shortcuts use the platform modifier", () => {
+  for (const [prompt, key] of [["close window", "w"], ["new tab", "t"], ["new window", "n"]] as const) {
+    assert.deepEqual(matchInstantCommand(prompt, "win32")?.args, { key, modifiers: ["control"] });
+    assert.deepEqual(matchInstantCommand(prompt, "darwin")?.args, { key, modifiers: ["command"] });
   }
 });
 

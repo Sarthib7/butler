@@ -4,11 +4,13 @@ import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
+import { parseMousePoint, selectDesktopDriver, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeResult } from "./desktop-driver.js";
+import { WindowsDesktopDriver } from "./desktop-windows.js";
 import { runProcess, sanitizedEnv } from "./process.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
 
-function requireMac(): void {
-  if (process.platform !== "darwin") throw new Error("desktop tools currently support macOS only");
+function desktopDriver(): DesktopDriver {
+  return selectDesktopDriver(process.platform, drivers);
 }
 
 async function osascript(lines: string[], args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
@@ -30,7 +32,7 @@ function butlerAxBinary(): string | undefined {
   return existsSync(helperPath) ? helperPath : undefined;
 }
 
-async function runButlerAx(args: string[], context: { workspace: string; signal?: AbortSignal }, timeoutMs = 10_000): Promise<string> {
+async function runButlerAx(args: string[], context: DesktopExecContext, timeoutMs = 10_000): Promise<string> {
   const binary = butlerAxBinary();
   if (!binary) throw new Error("butler-ax binary is not built");
   const result = await runProcess([binary, ...args], {
@@ -63,16 +65,6 @@ const MOUSE_JXA_LINES = [
   "function run(argv){var command=String(argv[0]);if(command===\"position\"){return JSON.stringify(cursorPosition())}if(command===\"move\"){return JSON.stringify(movePointer(Number(argv[1]),Number(argv[2]),Number(argv[3])))}if(command===\"click\"){return JSON.stringify(clickAt(Number(argv[1]),Number(argv[2]),Number(argv[3])))}throw new Error(\"unknown mouse command\")}",
 ];
 
-interface MousePoint {
-  x: number;
-  y: number;
-}
-
-interface MouseActionData {
-  start: MousePoint;
-  end: MousePoint;
-}
-
 function finitePoint(args: JsonObject): { x: number; y: number } {
   const x = args.x;
   const y = args.y;
@@ -92,22 +84,12 @@ function validateMouseArgs(args: JsonObject): void {
   mouseDuration(args);
 }
 
-function parseMousePoint(value: unknown, name: string): MousePoint {
-  if (typeof value !== "object" || value === null) throw new Error(`mouse helper returned invalid ${name}`);
-  const point = value as { x?: unknown; y?: unknown };
-  if (typeof point.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
-    throw new Error(`mouse helper returned invalid ${name}`);
-  }
-  return { x: point.x, y: point.y };
-}
-
 function parseMouseAction(output: string): MouseActionData {
   const parsed = JSON.parse(output) as { start?: unknown; end?: unknown };
   return { start: parseMousePoint(parsed.start, "start"), end: parseMousePoint(parsed.end, "end") };
 }
 
-async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: { workspace: string; signal?: AbortSignal }): Promise<MouseActionData> {
-  requireMac();
+async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
   const output = butlerAxBinary()
     ? await runButlerAx([command, String(x), String(y), String(durationMs)], context)
     : await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
@@ -134,15 +116,8 @@ export const desktopOpenAppTool: ToolDefinition = {
   },
   readback: (args) => `Open application ${requireString(args, "name")}`,
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const name = requireString(args, "name");
-    const result = await runProcess(["open", "-a", name], {
-      cwd: context.workspace,
-      env: sanitizedEnv(),
-      timeoutMs: 10_000,
-      ...(context.signal ? { signal: context.signal } : {}),
-    });
-    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `could not open ${name}`);
+    await desktopDriver().openApp(name, context);
     return { content: `opened ${name}`, data: { name } };
   },
 };
@@ -164,19 +139,8 @@ export const desktopTypeTextTool: ToolDefinition = {
   },
   readback: (args) => `Type ${JSON.stringify(requireString(args, "text"))} into the focused application`,
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const text = requireString(args, "text");
-    await osascript(
-      [
-        "on run argv",
-        "set inputText to item 1 of argv",
-        "tell application \"System Events\" to keystroke inputText",
-        "end run",
-      ],
-      [text],
-      context.workspace,
-      context.signal,
-    );
+    await desktopDriver().typeText(text, context);
     return { content: `typed ${text.length} characters`, data: { characters: text.length } };
   },
 };
@@ -235,28 +199,12 @@ export const desktopKeyPressTool: ToolDefinition = {
     return `Press ${combo} in the focused application`;
   },
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const key = requireString(args, "key").toLowerCase();
     const mods = parseModifiers(args);
-    const code = KEY_CODES[key] as number;
-    if (butlerAxBinary()) {
-      await runButlerAx(["key", key, mods.join(",")], context, 5_000);
-    } else {
-      const modClause = mods.length > 0 ? ` using {${mods.map((m) => `${m} down`).join(", ")}}` : "";
-      await osascript(
-        [
-          "on run argv",
-          "set keyCode to item 1 of argv as integer",
-          `tell application "System Events" to key code keyCode${modClause}`,
-          "end run",
-        ],
-        [String(code)],
-        context.workspace,
-        context.signal,
-      );
-    }
+    const driver = desktopDriver();
+    await driver.keyPress(key, mods, context);
     const combo = mods.length > 0 ? `${mods.join("+")}+${key}` : key;
-    return { content: `pressed ${combo}`, data: { key, keyCode: code, modifiers: mods } };
+    return { content: `pressed ${combo}`, data: { key, ...(driver.platform === "darwin" ? { keyCode: KEY_CODES[key] as number } : {}), modifiers: mods } };
   },
 };
 
@@ -268,11 +216,7 @@ export const desktopMousePositionTool: ToolDefinition = {
   validate() {},
   readback: () => "Read the cursor position",
   async execute(_args, context): Promise<ToolResult> {
-    requireMac();
-    const output = butlerAxBinary()
-      ? await runButlerAx(["position"], context, 5_000)
-      : await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
-    const point = parseMousePoint(JSON.parse(output), "position");
+    const point = await desktopDriver().mousePosition(context);
     return { content: `cursor at ${point.x},${point.y}`, data: { x: point.x, y: point.y } };
   },
 };
@@ -296,7 +240,7 @@ export const desktopMouseMoveTool: ToolDefinition = {
   async execute(args, context): Promise<ToolResult> {
     const { x, y } = finitePoint(args);
     const durationMs = mouseDuration(args);
-    const action = await runMouseAction("move", x, y, durationMs, context);
+    const action = await desktopDriver().mouseMove(x, y, durationMs, context);
     const verified = mouseVerified(action.end, x, y);
     return {
       content: `cursor moved to ${action.end.x},${action.end.y}`,
@@ -326,7 +270,7 @@ export const desktopMouseClickTool: ToolDefinition = {
   async execute(args, context): Promise<ToolResult> {
     const { x, y } = finitePoint(args);
     const durationMs = mouseDuration(args);
-    const action = await runMouseAction("click", x, y, durationMs, context);
+    const action = await desktopDriver().mouseClick(x, y, durationMs, context);
     const verified = mouseVerified(action.end, x, y);
     return {
       content: `clicked at ${action.end.x},${action.end.y}`,
@@ -369,9 +313,8 @@ export const desktopScrollTool: ToolDefinition = {
     return `Scroll ${directions.filter(Boolean).join(" and ")} (${dx}, ${dy})`;
   },
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const { dx, dy } = scrollDeltas(args);
-    await runButlerAx(["scroll", String(dx), String(dy)], context, 5_000);
+    await desktopDriver().scroll(dx, dy, context);
     return { content: `scrolled (${dx}, ${dy})`, data: { dx, dy } };
   },
 };
@@ -390,20 +333,14 @@ export const desktopScreenshotTool: ToolDefinition = {
   },
   readback: () => "Capture the screen",
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
+    const driver = desktopDriver();
     const output = typeof args.path === "string" ? args.path : path.join("screenshots", `desktop-${Date.now()}.png`);
     const pathname = resolveInsideWorkspace(context.workspace, output);
     if (isButlerStatePath(relativeInsideWorkspace(context.workspace, pathname))) {
       throw new Error("screenshots cannot be written into Butler runtime state");
     }
     mkdirSync(path.dirname(pathname), { recursive: true });
-    const result = await runProcess(["/usr/sbin/screencapture", "-x", pathname], {
-      cwd: context.workspace,
-      env: sanitizedEnv(),
-      timeoutMs: 10_000,
-      ...(context.signal ? { signal: context.signal } : {}),
-    });
-    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "screencapture failed");
+    await driver.screenshot(pathname, context);
     return { content: `screenshot saved to ${relativeInsideWorkspace(context.workspace, pathname)}`, data: { path: relativeInsideWorkspace(context.workspace, pathname) } };
   },
 };
@@ -464,18 +401,9 @@ export const desktopUiTreeTool: ToolDefinition = {
   },
   readback: () => "Inspect visible UI elements in the frontmost application",
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const maxElements = optionalNumber(args, "maxElements") ?? 40;
-    const output = butlerAxBinary()
-      ? await runButlerAx(["tree", String(maxElements)], context, 5_000)
-      : await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
-    const parsed = JSON.parse(output) as {
-      app?: string;
-      window?: string;
-      elements?: Array<{ ref?: string; role: string; label: string; x: number; y: number; w: number; h: number }>;
-      visualFallback?: { needed: boolean; reason?: string };
-    };
-    const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
+    const parsed = await desktopDriver().uiTree(maxElements, context);
+    const { elements } = parsed;
     const visualFallbackReason = parsed.visualFallback?.reason;
     const lines = elements.map((el, idx) => `${el.ref ?? `@e${idx + 1}`} [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
     const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
@@ -501,9 +429,7 @@ export const desktopFocusedElementTool: ToolDefinition = {
   validate() {},
   readback: () => "Read the focused UI element in the frontmost application",
   async execute(_args, context): Promise<ToolResult> {
-    requireMac();
-    const output = await runButlerAx(["focused"], context, 5_000);
-    const { app, role, label, value } = JSON.parse(output) as { app: string; role: string; label: string; value: string };
+    const { app, role, label, value } = await desktopDriver().focusedElement(context);
     return {
       content: `Focused element in ${app || "unknown app"}: ${role || "(none)"}${label ? ` ${JSON.stringify(label)}` : ""}${value ? ` = ${JSON.stringify(value)}` : ""}`,
       data: { app, role, label, value },
@@ -533,16 +459,12 @@ export const desktopPressElementTool: ToolDefinition = {
   risk: () => ({ tier: "T2", reason: "pressing a UI element activates the target control" }),
   readback: (args) => `Press element ${requireString(args, "ref")}`,
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const ref = requireString(args, "ref");
     const durationMs = mouseDuration(args);
-    const output = await runButlerAx(["press", ref, String(durationMs)], context);
-    const parsed = JSON.parse(output) as { start?: unknown; end?: unknown; method?: string };
-    const start = parseMousePoint(parsed.start, "start");
-    const end = parseMousePoint(parsed.end, "end");
+    const { start, end, method = "AXPress" } = await desktopDriver().pressElement(ref, durationMs, context);
     return {
-      content: `pressed ${ref} via ${parsed.method ?? "AXPress"} at ${end.x},${end.y}`,
-      data: { ref, method: parsed.method ?? "AXPress", start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y } },
+      content: `pressed ${ref} via ${method} at ${end.x},${end.y}`,
+      data: { ref, method, start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y } },
     };
   },
 };
@@ -566,11 +488,9 @@ export const desktopMenuBarTool: ToolDefinition = {
   },
   readback: () => "Inspect menu bar items of the frontmost application",
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const maxItems = optionalNumber(args, "maxItems") ?? 80;
-    const output = await runButlerAx(["menus", String(maxItems)], context, 5_000);
-    const parsed = JSON.parse(output) as { app?: string; items?: Array<{ menu: string; title: string }> };
-    const items = Array.isArray(parsed.items) ? parsed.items : [];
+    const parsed = await desktopDriver().menuBar(maxItems, context);
+    const { items } = parsed;
     const lines = items.map((item) => `${item.menu} > ${item.title}`);
     return {
       content: `Menu bar for ${parsed.app ?? "unknown"} (${items.length} items):\n${lines.join("\n")}`,
@@ -601,10 +521,9 @@ export const desktopMenuClickTool: ToolDefinition = {
   risk: () => ({ tier: "T2", reason: "menu command activates an application action" }),
   readback: (args) => `Trigger menu ${requireString(args, "menu")} > ${requireString(args, "item")}`,
   async execute(args, context): Promise<ToolResult> {
-    requireMac();
     const menu = requireString(args, "menu");
     const item = requireString(args, "item");
-    await runButlerAx(["menu-press", menu, item], context, 5_000);
+    await desktopDriver().menuClick(menu, item, context);
     return { content: `triggered ${menu} > ${item}`, data: { menu, item } };
   },
 };
@@ -617,13 +536,122 @@ export const desktopFrontmostAppTool: ToolDefinition = {
   validate() {},
   readback: () => "Read the frontmost application",
   async execute(_args, context): Promise<ToolResult> {
-    requireMac();
-    const name = await osascript(
+    const name = await desktopDriver().frontmostApp(context);
+    return { content: name, data: { name }, untrusted: true };
+  },
+};
+
+class MacDesktopDriver implements DesktopDriver {
+  readonly platform = "darwin";
+
+  async openApp(name: string, context: DesktopExecContext): Promise<void> {
+    const result = await runProcess(["open", "-a", name], {
+      cwd: context.workspace,
+      env: sanitizedEnv(),
+      timeoutMs: 10_000,
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `could not open ${name}`);
+  }
+
+  frontmostApp(context: DesktopExecContext): Promise<string> {
+    return osascript(
       ["tell application \"System Events\" to get name of first application process whose frontmost is true"],
       [],
       context.workspace,
       context.signal,
     );
-    return { content: name, data: { name }, untrusted: true };
-  },
-};
+  }
+
+  async typeText(text: string, context: DesktopExecContext): Promise<void> {
+    await osascript(
+      [
+        "on run argv",
+        "set inputText to item 1 of argv",
+        "tell application \"System Events\" to keystroke inputText",
+        "end run",
+      ],
+      [text],
+      context.workspace,
+      context.signal,
+    );
+  }
+
+  async keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void> {
+    if (butlerAxBinary()) {
+      await runButlerAx(["key", key, modifiers.join(",")], context, 5_000);
+    } else {
+      const modClause = modifiers.length > 0 ? ` using {${modifiers.map((m) => `${m} down`).join(", ")}}` : "";
+      await osascript(
+        [
+          "on run argv",
+          "set keyCode to item 1 of argv as integer",
+          `tell application "System Events" to key code keyCode${modClause}`,
+          "end run",
+        ],
+        [String(KEY_CODES[key])],
+        context.workspace,
+        context.signal,
+      );
+    }
+  }
+
+  async mousePosition(context: DesktopExecContext): Promise<MousePoint> {
+    const output = butlerAxBinary()
+      ? await runButlerAx(["position"], context, 5_000)
+      : await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
+    return parseMousePoint(JSON.parse(output), "position");
+  }
+
+  mouseMove(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    return runMouseAction("move", x, y, durationMs, context);
+  }
+
+  mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    return runMouseAction("click", x, y, durationMs, context);
+  }
+
+  async scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void> {
+    await runButlerAx(["scroll", String(dx), String(dy)], context, 5_000);
+  }
+
+  async uiTree(maxElements: number, context: DesktopExecContext): Promise<UiTreeResult> {
+    const output = butlerAxBinary()
+      ? await runButlerAx(["tree", String(maxElements)], context, 5_000)
+      : await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
+    const parsed = JSON.parse(output) as UiTreeResult;
+    return { ...parsed, elements: Array.isArray(parsed.elements) ? parsed.elements : [] };
+  }
+
+  async focusedElement(context: DesktopExecContext): Promise<FocusedElementResult> {
+    return JSON.parse(await runButlerAx(["focused"], context, 5_000)) as FocusedElementResult;
+  }
+
+  async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    const output = await runButlerAx(["press", ref, String(durationMs)], context);
+    const parsed = JSON.parse(output) as { start?: unknown; end?: unknown; method?: string };
+    return { start: parseMousePoint(parsed.start, "start"), end: parseMousePoint(parsed.end, "end"), method: parsed.method ?? "AXPress" };
+  }
+
+  async menuBar(maxItems: number, context: DesktopExecContext): Promise<MenuBarResult> {
+    const output = await runButlerAx(["menus", String(maxItems)], context, 5_000);
+    const parsed = JSON.parse(output) as MenuBarResult;
+    return { ...parsed, items: Array.isArray(parsed.items) ? parsed.items : [] };
+  }
+
+  async menuClick(menu: string, item: string, context: DesktopExecContext): Promise<void> {
+    await runButlerAx(["menu-press", menu, item], context, 5_000);
+  }
+
+  async screenshot(targetPath: string, context: DesktopExecContext): Promise<void> {
+    const result = await runProcess(["/usr/sbin/screencapture", "-x", targetPath], {
+      cwd: context.workspace,
+      env: sanitizedEnv(),
+      timeoutMs: 10_000,
+      ...(context.signal ? { signal: context.signal } : {}),
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "screencapture failed");
+  }
+}
+
+const drivers = { darwin: new MacDesktopDriver(), win32: new WindowsDesktopDriver() };

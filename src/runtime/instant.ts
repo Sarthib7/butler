@@ -12,15 +12,16 @@ function keyPress(key: string, summary: string, modifiers?: string[]): InstantCo
   return { tool: "desktop.key_press", args: modifiers ? { key, modifiers } : { key }, summary };
 }
 
-export function matchInstantCommand(prompt: string): InstantCommand | undefined {
+export function matchInstantCommand(prompt: string, platform: NodeJS.Platform = process.platform): InstantCommand | undefined {
   if (/[,;\r\n]/.test(prompt)) return;
   const command = prompt.trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "").trimEnd()
     .replace(/^(?:(?:hey butler|butler|please|can you|could you) )+/i, "");
   if (/ (?:and|then) /i.test(command)) return;
 
-  if (/^close (?:this |the )?(?:window|tab)$/i.test(command)) return keyPress("w", "Closed window.", ["command"]);
-  if (/^(?:open )?(?:a )?new tab$/i.test(command)) return keyPress("t", "Opened new tab.", ["command"]);
-  if (/^(?:open )?(?:a )?new window$/i.test(command)) return keyPress("n", "Opened new window.", ["command"]);
+  const shortcutModifier = platform === "win32" ? "control" : "command";
+  if (/^close (?:this |the )?(?:window|tab)$/i.test(command)) return keyPress("w", "Closed window.", [shortcutModifier]);
+  if (/^(?:open )?(?:a )?new tab$/i.test(command)) return keyPress("t", "Opened new tab.", [shortcutModifier]);
+  if (/^(?:open )?(?:a )?new window$/i.test(command)) return keyPress("n", "Opened new window.", [shortcutModifier]);
   if (/^next tab$/i.test(command)) return keyPress("tab", "Switched to next tab.", ["control"]);
   if (/^(?:previous|prev) tab$/i.test(command)) return keyPress("tab", "Switched to previous tab.", ["control", "shift"]);
 
