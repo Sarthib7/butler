@@ -1,4 +1,5 @@
 import type { Tier, Via } from "../core/kernel.js";
+import type { EventBus } from "./events.js";
 
 export interface ApprovalRequest {
   id: number;
@@ -27,24 +28,42 @@ interface PendingApproval {
 export class ApprovalBroker {
   private readonly pending = new Map<string, PendingApproval>();
 
-  constructor(private readonly handler?: ApprovalHandler) {}
+  constructor(
+    private readonly handler?: ApprovalHandler,
+    private readonly events?: EventBus,
+  ) {}
 
   list(): ApprovalRequest[] {
     return [...this.pending.values()].map((entry) => entry.request);
   }
 
   request(request: ApprovalRequest, timeoutMs = 10 * 60_000): Promise<ApprovalDecision> {
-    if (this.pending.has(request.digest)) return Promise.resolve({ approved: false, via: "api" });
+    if (this.pending.has(request.digest)) {
+      this.events?.emit("approval.rejected", {
+        digest: request.digest,
+        reason: "an approval with the same digest is already pending",
+        ...(request.taskId ? { taskId: request.taskId } : {}),
+      });
+      return Promise.resolve({ approved: false, via: "api" });
+    }
     return new Promise((resolve) => {
       const finish = (decision: ApprovalDecision): void => {
         const entry = this.pending.get(request.digest);
-        if (entry) clearTimeout(entry.timeout);
+        if (!entry) return;
+        clearTimeout(entry.timeout);
         this.pending.delete(request.digest);
+        this.events?.emit("approval.resolved", {
+          digest: request.digest,
+          approved: decision.approved,
+          via: decision.via,
+          ...(request.taskId ? { taskId: request.taskId } : {}),
+        });
         resolve(decision);
       };
       const timeout = setTimeout(() => finish({ approved: false, via: "api" }), timeoutMs);
       timeout.unref();
       this.pending.set(request.digest, { request, resolve: finish, timeout });
+      this.events?.emit("approval.requested", { ...request });
       if (this.handler) {
         void this.handler(request)
           .then(finish)

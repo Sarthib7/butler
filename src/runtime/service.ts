@@ -8,6 +8,7 @@ import type { ProviderConfig } from "../providers/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type AgentRunResult } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
+import { EventBus } from "./events.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -44,8 +45,22 @@ export interface StartTaskOptions {
   maxSteps?: number;
 }
 
+function publicTask(record: TaskRecord): Record<string, unknown> {
+  return {
+    id: record.id,
+    prompt: record.prompt,
+    status: record.status,
+    createdAt: record.createdAt,
+    ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
+    ...(record.endedAt !== undefined ? { endedAt: record.endedAt } : {}),
+    ...(record.finalText !== undefined ? { finalText: record.finalText.slice(0, 500) } : {}),
+    ...(record.error !== undefined ? { error: record.error } : {}),
+  };
+}
+
 export class ButlerService {
-  readonly broker = new ApprovalBroker();
+  readonly events = new EventBus();
+  readonly broker = new ApprovalBroker(undefined, this.events);
   private readonly tasks = new Map<string, RunningTask>();
   private directRunner: ActionRunner | undefined;
 
@@ -79,6 +94,7 @@ export class ButlerService {
     const abort = new AbortController();
     const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [] };
     this.tasks.set(id, { record, abort });
+    this.events.emit("task.created", publicTask(record));
     void this.runTask(id, options).catch(() => {
       // runTask records errors on the task record.
     });
@@ -91,6 +107,7 @@ export class ButlerService {
     const { record, abort } = running;
     record.status = "running";
     record.startedAt = Date.now();
+    this.events.emit("task.updated", publicTask(record));
     const transcriptPath = this.transcriptPath(id);
     record.transcriptPath = transcriptPath;
     let actionRunner: ActionRunner | undefined;
@@ -129,6 +146,7 @@ export class ButlerService {
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
       record.endedAt = Date.now();
+      this.events.emit("task.updated", publicTask(record));
       await actionRunner?.close().catch(() => {});
     }
   }
@@ -144,6 +162,7 @@ export class ButlerService {
     };
     sweep();
     running.record.status = "stopped";
+    this.events.emit("task.updated", publicTask(running.record));
     await running.actionRunner?.stop().catch(() => {});
     // A proposal can cross the broker registration while the first sweep runs. Sweep again
     // after the runner is stopped so no phantom approval outlives the task.
