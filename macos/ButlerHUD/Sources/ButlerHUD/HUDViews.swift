@@ -5,26 +5,19 @@ import SwiftUI
 
 struct AudioBarsView: View {
   let level: Float
-  private let weights: [CGFloat] = [0.38, 0.72, 0.91, 1.0, 0.82, 0.65, 0.43]
+  private let weights: [CGFloat] = [0.45, 0.82, 1.0, 0.78, 0.48]
 
   var body: some View {
-    HStack(spacing: 3) {
+    HStack(spacing: 2.5) {
       ForEach(weights.indices, id: \.self) { idx in
-        let height = max(3, min(18, CGFloat(level) * 22 * weights[idx]))
+        let height = max(3, min(13, CGFloat(level) * 16 * weights[idx]))
         Capsule()
-          .fill(
-            LinearGradient(
-              colors: [Color.cyan, Color(red: 0.65, green: 0.35, blue: 1.0)],
-              startPoint: .bottom,
-              endPoint: .top
-            )
-          )
-          .frame(width: 3, height: height)
-          .shadow(color: Color.cyan.opacity(0.65), radius: 3)
-          .animation(.spring(response: 0.18, dampingFraction: 0.68), value: level)
+          .fill(idx == 2 ? ButlerGlass.cyan : Color.white.opacity(0.85))
+          .frame(width: 2.2, height: height)
+          .animation(.spring(response: 0.16, dampingFraction: 0.72), value: level)
       }
     }
-    .frame(height: 18)
+    .frame(height: 13)
     .accessibilityHidden(true)
   }
 }
@@ -55,175 +48,193 @@ struct HUDPillView: View {
 
   var body: some View {
     let glassShape = state.phase == .approval
-      ? AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+      ? AnyShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
       : AnyShape(Capsule())
-    VStack(alignment: .leading, spacing: 10) {
+
+    VStack(alignment: .leading, spacing: 8) {
       switch state.phase {
       case .idle:
         EmptyView()
 
       case .listening:
-        HStack(spacing: 12) {
-          Circle()
-            .fill(Color.cyan)
-            .frame(width: 8, height: 8)
-            .shadow(color: Color.cyan.opacity(0.95), radius: 6)
+        HStack(spacing: 9) {
+          ButlerBowtieMark(width: 17)
           AudioBarsView(level: state.audioLevel)
           Text(state.transcript.isEmpty ? "Listening…" : state.transcript)
-            .font(.system(size: 13.5, weight: .medium))
-            .foregroundStyle(state.transcript.isEmpty ? Color.white.opacity(0.62) : Color.white)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(state.transcript.isEmpty ? Color.white.opacity(0.55) : Color.white.opacity(0.95))
             .lineLimit(1)
             .truncationMode(.head)
-            .frame(width: 280, alignment: .leading)
+            .frame(width: 200, alignment: .leading)
           Button("End") {
             state.endConversation()
           }
-          .buttonStyle(.borderedProminent)
-          .buttonBorderShape(.capsule)
-          .tint(Color.white.opacity(0.16))
-          .controlSize(.small)
+          .buttonStyle(.plain)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(Color.white.opacity(0.75))
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.white.opacity(0.09), in: Capsule())
         }
 
       case .working:
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
+          ButlerBowtieMark(width: 17)
           OrbitalSpinner()
           Text(state.currentActionLabel)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Color.white)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.95))
             .lineLimit(1)
             .truncationMode(.tail)
-            .frame(width: 180, alignment: .leading)
-          Button("Take over · Esc") {
+            .frame(width: 150, alignment: .leading)
+          Button("Stop · Esc") {
             state.takeOver()
           }
-          .buttonStyle(.borderedProminent)
-          .buttonBorderShape(.capsule)
-          .tint(Color(red: 0.94, green: 0.28, blue: 0.59).opacity(0.39))
-          .controlSize(.small)
+          .buttonStyle(.plain)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(ButlerGlass.rose)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(ButlerGlass.rose.opacity(0.14), in: Capsule())
+          .overlay { Capsule().strokeBorder(ButlerGlass.rose.opacity(0.32), lineWidth: 0.75) }
           .help("Stop Butler immediately (Esc)")
         }
 
       case .approval:
         if let approval = state.pendingApproval {
           VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
+              ButlerBowtieMark(width: 15)
               Text(approval.tier)
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .padding(.horizontal, 7)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(approval.tier == "T3"
-                  ? Color(red: 0.8, green: 0.18, blue: 0.27)
-                  : Color(red: 0.66, green: 0.36, blue: 0.04))
-                .foregroundStyle(.white)
-                .clipShape(Capsule())
-              Text("Approval required")
-                .font(.system(size: 12, weight: .semibold))
+                .background(approval.tier == "T3" ? ButlerGlass.rose.opacity(0.24) : ButlerGlass.amber.opacity(0.22), in: Capsule())
+                .foregroundStyle(approval.tier == "T3" ? ButlerGlass.rose : ButlerGlass.amber)
+              Text("Approve action")
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
               Spacer()
-              Button("Take over") {
+              Button("Esc") {
                 state.takeOver()
               }
               .buttonStyle(.plain)
-              .font(.system(size: 11, weight: .medium))
-              .foregroundStyle(.white.opacity(0.6))
+              .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+              .foregroundStyle(.white.opacity(0.5))
             }
 
             Text(approval.readback)
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(.white)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.white.opacity(0.92))
               .lineLimit(3)
               .help(approval.readback)
 
             if approval.tier == "T3" {
               let prefix = String(approval.digest.prefix(8))
-              TextField("Type \(prefix) to confirm T3", text: $state.t3Confirmation)
+              TextField("Type \(prefix) to confirm", text: $state.t3Confirmation)
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(size: 11.5, design: .monospaced))
             } else if state.inConversation {
               Text("Say “approve” or “decline”.")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color.cyan.opacity(0.9))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(ButlerGlass.cyan.opacity(0.85))
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
               Button("Approve") {
                 state.decideApproval(approve: true)
               }
-              .buttonStyle(.borderedProminent)
-              .buttonBorderShape(.capsule)
-              .tint(.cyan)
-              .controlSize(.small)
+              .buttonStyle(.plain)
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Color(red: 0.04, green: 0.06, blue: 0.09))
+              .padding(.horizontal, 11)
+              .padding(.vertical, 4)
+              .background(ButlerGlass.cyan, in: Capsule())
 
               Button("Decline") {
                 state.decideApproval(approve: false)
               }
-              .buttonStyle(.bordered)
-              .buttonBorderShape(.capsule)
-              .controlSize(.small)
+              .buttonStyle(.plain)
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(.white.opacity(0.8))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 4)
+              .background(Color.white.opacity(0.09), in: Capsule())
             }
           }
-          .frame(width: 400, alignment: .leading)
+          .frame(width: 316, alignment: .leading)
         }
 
       case .done(let message):
-        HStack(spacing: 10) {
-          Image(systemName: "checkmark.circle.fill")
-            .foregroundStyle(
-              LinearGradient(colors: [Color(red: 0.3, green: 1.0, blue: 0.65), .cyan], startPoint: .topLeading, endPoint: .bottomTrailing)
-            )
+        HStack(spacing: 8) {
+          ButlerBowtieMark(width: 16)
+          Circle()
+            .fill(ButlerGlass.emerald)
+            .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.95))
             .lineLimit(1)
-            .frame(maxWidth: 280, alignment: .leading)
+            .frame(maxWidth: 230, alignment: .leading)
           Button {
             state.dismiss()
           } label: {
             Image(systemName: "xmark")
-              .font(.system(size: 10, weight: .bold))
-              .foregroundStyle(.white.opacity(0.6))
+              .font(.system(size: 9.5, weight: .bold))
+              .foregroundStyle(.white.opacity(0.5))
           }
           .buttonStyle(.plain)
           .accessibilityLabel("Dismiss")
         }
 
       case .error(let message):
-        HStack(spacing: 10) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
+        HStack(spacing: 8) {
+          ButlerBowtieMark(width: 16)
+          Circle()
+            .fill(ButlerGlass.amber)
+            .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(.white)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white.opacity(0.92))
             .lineLimit(3)
-            .frame(maxWidth: 380, alignment: .leading)
+            .frame(maxWidth: 300, alignment: .leading)
           Button {
             state.dismiss()
           } label: {
             Image(systemName: "xmark")
-              .font(.system(size: 10, weight: .bold))
-              .foregroundStyle(.white.opacity(0.6))
+              .font(.system(size: 9.5, weight: .bold))
+              .foregroundStyle(.white.opacity(0.5))
           }
           .buttonStyle(.plain)
           .accessibilityLabel("Dismiss")
         }
       }
     }
-    .padding(.horizontal, 15)
-    .padding(.vertical, state.phase == .approval ? 14 : 9)
+    .padding(.horizontal, 12)
+    .padding(.vertical, state.phase == .approval ? 12 : 7)
     .background {
       glassShape
-        .fill(.ultraThinMaterial)
-        .overlay {
-          glassShape.fill(Color(red: 0.05, green: 0.06, blue: 0.10).opacity(0.88))
-        }
+        .fill(
+          LinearGradient(
+            colors: [
+              Color(red: 0.115, green: 0.122, blue: 0.145).opacity(0.95),
+              Color(red: 0.048, green: 0.052, blue: 0.068).opacity(0.97),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+          )
+        )
         .overlay {
           glassShape.stroke(
-            LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.06), .cyan.opacity(0.11)],
-              startPoint: .top, endPoint: .bottom),
+            LinearGradient(
+              colors: [.white.opacity(0.22), .white.opacity(0.05)],
+              startPoint: .top,
+              endPoint: .bottom
+            ),
             lineWidth: 1
           )
         }
-        .shadow(color: .black.opacity(0.55), radius: 12, y: 5)
+        .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
     }
     .environment(\.colorScheme, .dark)
     .fixedSize()

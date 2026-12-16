@@ -116,9 +116,15 @@ func sizeAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime) -> CG
   return nil
 }
 
+func requireAccessibilityTrust() {
+  if !AXIsProcessTrusted() {
+    fail("macOS Accessibility permission is required for Butler (enable Butler in System Settings -> Privacy & Security -> Accessibility)")
+  }
+}
+
 func requirePostAccess() {
   if IOHIDCheckAccess(kIOHIDRequestTypePostEvent) != kIOHIDAccessTypeGranted {
-    fail("macOS Accessibility permission is required to post input events")
+    fail("macOS Accessibility permission is required to post input events (enable Butler in System Settings -> Privacy & Security -> Accessibility)")
   }
 }
 
@@ -362,10 +368,12 @@ let cmd = args.first ?? "tree"
 
 switch cmd {
 case "tree":
+  requireAccessibilityTrust()
   let maxItems = min(80, max(5, Int(args.dropFirst().first ?? "40") ?? 40))
   emitTree(maxItems: maxItems)
 
 case "focused":
+  requireAccessibilityTrust()
   let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let front = NSWorkspace.shared.frontmostApplication
   let app = front?.localizedName ?? ""
@@ -386,6 +394,7 @@ case "focused":
   }
 
 case "menus":
+  requireAccessibilityTrust()
   guard let front = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application") }
   let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let maxItems = min(120, max(10, Int(args.dropFirst().first ?? "80") ?? 80))
@@ -412,6 +421,7 @@ case "menus":
   emitJson(MenuBarOut(app: front.localizedName ?? "unknown", items: items))
 
 case "menu-press":
+  requireAccessibilityTrust()
   guard args.count >= 3 else { fail("usage: butler-ax menu-press <menu> <item>") }
   let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let targetMenu = args[1].lowercased()
@@ -532,6 +542,33 @@ case "key":
   down.post(tap: .cghidEventTap)
   Thread.sleep(forTimeInterval: 0.02)
   up.post(tap: .cghidEventTap)
+  emitJson(["ok": true])
+
+case "type":
+  guard args.count >= 2 else { fail("usage: butler-ax type <text>") }
+  requirePostAccess()
+  let text = args[1]
+  let units = Array(text.utf16)
+  var offset = 0
+  let chunkSize = 16
+  while offset < units.count {
+    let end = min(units.count, offset + chunkSize)
+    var chunk = Array(units[offset..<end])
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else {
+      fail("could not create keyboard event")
+    }
+    chunk.withUnsafeMutableBufferPointer { buf in
+      down.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: buf.baseAddress)
+      up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: buf.baseAddress)
+    }
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    offset = end
+    if offset < units.count {
+      Thread.sleep(forTimeInterval: 0.004)
+    }
+  }
   emitJson(["ok": true])
 
 default:

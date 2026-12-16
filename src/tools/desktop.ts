@@ -645,6 +645,10 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async typeText(text: string, context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
+    if (butlerAxBinary()) {
+      await runButlerAx(["type", text], context, 15_000);
+      return;
+    }
     await osascript(
       [
         "on run argv",
