@@ -297,6 +297,16 @@ private struct SetupProvider: View {
           }
           .accessibilityLabel("API key")
           .privacySensitive()
+          Button("Paste") {
+            if let pasted = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !pasted.isEmpty {
+              key = pasted
+            }
+          }
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(ButlerGlass.cyan)
+          .buttonStyle(.plain)
+          .accessibilityLabel("Paste API key from clipboard")
           Button {
             showKey.toggle()
           } label: {

@@ -15,6 +15,9 @@ swift build --package-path "$ROOT" -c release
 BIN_DIR="$(swift build --package-path "$ROOT" -c release --show-bin-path)"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/ButlerHUD" "$APP_DIR/Contents/MacOS/$EXECUTABLE"
+if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 cat <<PLIST > "$APP_DIR/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -25,6 +28,8 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>$EXECUTABLE</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>$IDENTIFIER</string>
   <key>CFBundleName</key>
@@ -34,9 +39,9 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.1</string>
+  <string>0.1.2</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSUIElement</key>
   <true/>
   <key>LSMinimumSystemVersion</key>
