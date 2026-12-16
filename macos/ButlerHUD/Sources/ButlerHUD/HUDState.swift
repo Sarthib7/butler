@@ -28,6 +28,7 @@ final class HUDState {
   let speaker: VoiceSpeaker
   private var pollTask: Task<Void, Never>?
   private var hideTask: Task<Void, Never>?
+  private var resumeListeningTask: Task<Void, Never>?
   private var permissionsChecked = false
   private var history: [(role: String, text: String)] = []
 
@@ -131,6 +132,7 @@ final class HUDState {
   func submitPrompt(_ prompt: String) {
     let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
+    resumeListeningTask?.cancel()
     _ = voice.stop()
     speaker.stop()
     hideTask?.cancel()
@@ -183,6 +185,7 @@ final class HUDState {
 
   func decideApproval(approve: Bool) {
     guard let approval = pendingApproval else { return }
+    resumeListeningTask?.cancel()
     _ = voice.stop()
     speaker.stop()
     let confirmation = approval.tier == "T3" ? t3Confirmation.trimmingCharacters(in: .whitespacesAndNewlines) : nil
@@ -204,6 +207,7 @@ final class HUDState {
   }
 
   func dismiss() {
+    resumeListeningTask?.cancel()
     hideTask?.cancel()
     pollTask?.cancel()
     pendingApproval = nil
@@ -242,11 +246,10 @@ final class HUDState {
             onVisibilityChanged?(true)
             if isNewApproval {
               if approval.tier == "T3" {
-                speaker.speak("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
+                speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
               } else {
-                speaker.speak("Approval needed: \(approval.readback). Say approve or decline.") { [weak self] in
-                  guard let self, self.inConversation, self.phase == .approval, self.pendingApproval?.digest == approval.digest else { return }
-                  self.listenForVoiceApproval(digest: approval.digest)
+                speakWithMicClosed("Approval needed: \(approval.readback). Say approve or decline.") { state in
+                  state.listenForVoiceApproval(digest: approval.digest)
                 }
               }
             }
@@ -323,77 +326,47 @@ final class HUDState {
     return nil
   }
 
-  private func startBargeInListener(spokenReply: String) {
-    guard inConversation else { return }
-    let replyLower = spokenReply.lowercased()
-    Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(450))
-      guard let self, self.inConversation else { return }
-      if case .done = self.phase {} else if case .error = self.phase {} else { return }
-      self.voice.start(
-        silenceSeconds: 2.2,
-        onUpdate: { [weak self] text, level in
-          guard let self, self.inConversation else { return }
-          let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-          let lower = clean.lowercased()
-          if !clean.isEmpty && !replyLower.contains(lower) {
-            self.speaker.stop()
-            self.phase = .listening
-            self.transcript = clean
-            self.audioLevel = level
-            self.onEdgeGlowChanged?(.listening)
-            self.onVisibilityChanged?(true)
-          }
-        },
-        onUtteranceComplete: { [weak self] spoken in
-          guard let self, self.inConversation else { return }
-          self.speaker.stop()
-          self.submitPrompt(spoken)
-        },
-        onError: { _ in }
-      )
+  private func speakWithMicClosed(_ message: String, resume: ((HUDState) -> Void)? = nil) {
+    resumeListeningTask?.cancel()
+    _ = voice.stop()
+    guard let resume else {
+      speaker.speak(message)
+      return
+    }
+    speaker.speak(message) { [weak self] in
+      self?.resumeListeningTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled, let self, self.inConversation else { return }
+        resume(self)
+      }
     }
   }
 
   private func showDone(_ message: String) {
     let words = message.split(maxSplits: 5, whereSeparator: \.isWhitespace)
     phase = .done(words.count <= 5 ? message : words.prefix(5).joined(separator: " ") + "…")
-    onVisibilityChanged?(true)
-    if inConversation {
-      onEdgeGlowChanged?(.listening)
-      speaker.speak(message) { [weak self] in
-        guard let self, self.inConversation else { return }
-        if case .done = self.phase {
-          _ = self.voice.stop()
-          self.beginListeningTurn()
-        }
-      }
-      startBargeInListener(spokenReply: message)
-    } else {
-      onEdgeGlowChanged?(.off)
-      speaker.speak(message)
-      scheduleAutoHide(seconds: 4.5)
-    }
+    speakReply(message, hideAfter: 4.5)
   }
 
   private func showError(_ message: String) {
     onCursorBadgeChanged?(false, "")
     phase = .error(message)
+    speakReply(message, hideAfter: 6)
+  }
+
+  private func speakReply(_ message: String, hideAfter seconds: Double) {
     onVisibilityChanged?(true)
     if inConversation {
       onEdgeGlowChanged?(.listening)
-      speaker.speak(message) { [weak self] in
-        guard let self, self.inConversation else { return }
-        if case .error = self.phase {
-          _ = self.voice.stop()
-          self.beginListeningTurn()
-        }
+      let replyPhase = phase
+      speakWithMicClosed(message) { state in
+        guard state.phase == replyPhase else { return }
+        state.beginListeningTurn()
       }
-      startBargeInListener(spokenReply: message)
     } else {
       onEdgeGlowChanged?(.off)
-      speaker.speak(message)
-      scheduleAutoHide(seconds: 6.0)
+      speakWithMicClosed(message)
+      scheduleAutoHide(seconds: seconds)
     }
   }
 
