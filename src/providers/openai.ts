@@ -85,6 +85,12 @@ export class OpenAiCompatibleProvider implements ChatProvider {
           };
         })
       : [];
-    return { content, toolCalls };
+    const { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: reportedTotal } =
+      (json.usage ?? {}) as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    const usage = typeof inputTokens === "number" && Number.isFinite(inputTokens) && inputTokens >= 0 &&
+      typeof outputTokens === "number" && Number.isFinite(outputTokens) && outputTokens >= 0
+      ? { inputTokens, outputTokens, totalTokens: typeof reportedTotal === "number" && Number.isFinite(reportedTotal) ? reportedTotal : inputTokens + outputTokens }
+      : undefined;
+    return { content, toolCalls, ...(usage ? { usage } : {}) };
   }
 }

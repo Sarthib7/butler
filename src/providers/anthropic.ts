@@ -80,6 +80,12 @@ export class AnthropicProvider implements ChatProvider {
         toolCalls.push({ id: typeof block.id === "string" ? block.id : `toolu_${index}`, name: block.name, args: objectOrEmpty(block.input) });
       }
     }
-    return { content: textParts.join(""), toolCalls };
+    const { input_tokens: inputTokens, output_tokens: outputTokens } =
+      (json.usage ?? {}) as { input_tokens?: number; output_tokens?: number };
+    const usage = typeof inputTokens === "number" && Number.isFinite(inputTokens) && inputTokens >= 0 &&
+      typeof outputTokens === "number" && Number.isFinite(outputTokens) && outputTokens >= 0
+      ? { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+      : undefined;
+    return { content: textParts.join(""), toolCalls, ...(usage ? { usage } : {}) };
   }
 }

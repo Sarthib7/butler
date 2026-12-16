@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { JsonObject } from "./core/canonical.js";
 import type { ButlerConfig } from "./config.js";
-import { ButlerService } from "./runtime/service.js";
+import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace } from "./runtime/service.js";
 import { publicToolSpecs } from "./tools/registry.js";
 
 const VERSION = "0.1.0";
@@ -230,11 +230,13 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           sendError(res, 400, "invalid_request", "auto must be a boolean");
           return;
         }
+        const browserSpace = parseBrowserSpace(body.browserSpace);
         const task = service.startTask({
           prompt: body.prompt,
           provider: providerPatch,
           ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
           ...(body.auto === true ? { auto: true } : {}),
+          ...(browserSpace !== undefined ? { browserSpace } : {}),
         });
         sendJson(res, 202, { task });
         return;
@@ -292,7 +294,8 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       }
       sendError(res, 404, "not_found", "route not found");
     } catch (error) {
-      if (error instanceof BadRequestError) sendError(res, 400, "invalid_request", error.message);
+      if (error instanceof BadRequestError || error instanceof InvalidBrowserSpaceError) sendError(res, 400, "invalid_request", error.message);
+      else if (error instanceof BrowserSpaceInUseError) sendError(res, 409, "browser_space_in_use", error.message);
       else sendError(res, 500, "internal_error", error instanceof Error ? error.message : String(error));
     }
   });
