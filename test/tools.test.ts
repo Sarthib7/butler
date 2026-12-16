@@ -235,3 +235,18 @@ test("desktop.focused_element is T0 and takes no arguments", () => {
   validateToolArgs(desktopFocusedElementTool, {});
   assert.throws(() => validateToolArgs(desktopFocusedElementTool, { app: "Finder" }), /unknown argument/);
 });
+
+test("fs.read reads only up to maxBytes and reports total size and truncation", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "butler-fs-read-cap-"));
+  try {
+    const context: ToolContext = { workspace: assertWorkspace(dir), browser: browserStub() };
+    const payload = "A".repeat(4096) + "B".repeat(4096);
+    await fsWriteTool.execute({ path: "large.txt", content: payload }, context);
+    const result = await fsReadTool.execute({ path: "large.txt", maxBytes: 128 }, context);
+    assert.equal(result.content, "A".repeat(128));
+    assert.equal(result.data?.bytes, 8192);
+    assert.equal(result.data?.truncated, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

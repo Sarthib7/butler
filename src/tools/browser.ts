@@ -244,10 +244,15 @@ export interface LaunchResult {
 async function stopBrowser(child: ChildProcess): Promise<void> {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  const force = setTimeout(() => child.kill("SIGKILL"), 1_000);
+  const force = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch {}
+  }, 1_000);
+  const giveUp = new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref());
   try {
     child.kill();
-    await exited;
+    await Promise.race([exited, giveUp]);
   } finally {
     clearTimeout(force);
   }
@@ -310,7 +315,7 @@ export async function launchOrAttachBrowser(profileDir: string, headless = false
 }
 
 const INTERACTIVE_SELECTOR = "a,button,input,textarea,select,summary,[role],[onclick]";
-const SNAPSHOT_ARRAY_SCRIPT = `[...document.querySelectorAll(${JSON.stringify(INTERACTIVE_SELECTOR)})]`;
+const SNAPSHOT_ARRAY_SCRIPT = `[...document.querySelectorAll(${JSON.stringify(INTERACTIVE_SELECTOR)})].slice(0, ${SNAPSHOT_LIMIT * 2})`;
 
 const ELEMENT_HELPERS = `
   const butlerLabelFor = (el) => {
@@ -658,12 +663,18 @@ export class BrowserController implements BrowserToolHost {
       (result) => ({ result }),
       (error: unknown) => ({ error }),
     );
+    const navigationResult = await navigateCall;
+    if ("error" in navigationResult) {
+      void navigation.catch(() => {});
+      throw navigationResult.error;
+    }
+    if (typeof navigationResult.result?.errorText === "string") {
+      void navigation.catch(() => {});
+      throw new Error(`navigation failed: ${navigationResult.result.errorText}`);
+    }
     const outcome = await navigation;
     if (outcome.blockedUrl) throw new Error(`browser.navigate blocked a network address: ${outcome.blockedUrl}`);
     if (!outcome.committed) throw new Error("navigation did not commit before the timeout");
-    const navigationResult = await navigateCall;
-    if ("error" in navigationResult) throw navigationResult.error;
-    if (typeof navigationResult.result?.errorText === "string") throw new Error(`navigation failed: ${navigationResult.result.errorText}`);
     const deadline = Date.now() + NAV_TIMEOUT_MS;
     let ready = "loading";
     while (Date.now() < deadline) {
