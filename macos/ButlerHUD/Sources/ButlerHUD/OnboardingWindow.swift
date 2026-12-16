@@ -118,18 +118,7 @@ private struct SetupHeader: View {
 
   var body: some View {
     HStack(spacing: 14) {
-      ZStack {
-        Circle()
-          .fill(ButlerGlass.accent.opacity(0.10))
-          .overlay { Circle().strokeBorder(ButlerGlass.accent.opacity(0.72), lineWidth: 1) }
-        Circle().strokeBorder(ButlerGlass.accent.opacity(0.27), lineWidth: 1).padding(4)
-        Image(systemName: "waveform")
-          .font(.system(size: 21, weight: .semibold))
-          .foregroundStyle(ButlerGlass.accent)
-      }
-      .frame(width: 47, height: 47)
-      .shadow(color: ButlerGlass.cyan.opacity(0.4), radius: 13)
-      .accessibilityHidden(true)
+      ButlerBrandBadge(size: 46)
       VStack(alignment: .leading, spacing: 4) {
         Text("Butler").font(.system(size: 24, weight: .semibold))
         Text("Local voice computer-use for macOS").font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)

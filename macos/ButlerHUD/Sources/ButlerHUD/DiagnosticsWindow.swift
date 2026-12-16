@@ -94,10 +94,13 @@ private struct DiagnosticsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Diagnostics").font(.system(size: 24, weight: .semibold))
-        Text("Inspect Butler’s engine, permissions, and recent activity.")
-          .font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
+      HStack(spacing: 12) {
+        ButlerBrandBadge(size: 40)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Diagnostics").font(.system(size: 24, weight: .semibold))
+          Text("Inspect Butler’s engine, permissions, and recent activity.")
+            .font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
+        }
       }
       DiagnosticsStatus(status: daemon.status, permissions: permissions, provider: provider, model: model,
                         runtimeVersion: external ? "External" : daemon.resolvedNodeVersion.map { "Node \($0)" } ?? "Not resolved",

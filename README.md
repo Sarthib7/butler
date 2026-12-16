@@ -8,13 +8,13 @@
 
 Speak or type a task. Butler operates your macOS apps, browser, workspace files, shell, and local MCP tools through one deterministic safety kernel.
 
-[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.3)
+[![Release v0.1.4](https://img.shields.io/badge/release-v0.1.4-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.4)
 [![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-a78bfa?style=flat-square)](#download-for-macos)
 [![Node 24+](https://img.shields.io/badge/node-24%2B%20(bundled)-34d399?style=flat-square)](#build-and-package-from-source)
 [![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-60a5fa?style=flat-square)](#architecture)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-94a3b8?style=flat-square)](LICENSE)
 
-[Download](#download-for-macos) · [Screenshots](#screenshots) · [Demos](#demos) · [Architecture](#architecture) · [Safety Model](#safety-model) · [CLI & API](#cli-and-http-control-plane)
+[Download](#download-for-macos) · [Screenshots](#screenshots) · [Demos](#demos) · [Architecture](#architecture) · [Safety Model](#safety-model) · [Brand](BRAND.md) · [CLI & API](#cli-and-http-control-plane)
 
 </div>
 
@@ -31,13 +31,13 @@ Speak or type a task. Butler operates your macOS apps, browser, workspace files,
 
 | Artifact | Platform | Size | Checksum |
 |---|---|---:|---|
-| [`Butler-0.1.3-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.3/Butler-0.1.3-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.3/SHA256SUMS.txt) |
+| [`Butler-0.1.4-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.4/Butler-0.1.4-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.4/SHA256SUMS.txt) |
 
 ### Install in 60 seconds
 
-1. Download [`Butler-0.1.3-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
+1. Download [`Butler-0.1.4-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
 2. Open the disk image and drag `Butler.app` into `Applications`.
-3. Launch Butler. Because v0.1.3 uses an ad-hoc signature (not Apple-notarized), macOS may warn on first open. Right-click `Butler.app` and select Open, or run:
+3. Launch Butler. Because v0.1.4 uses an ad-hoc signature (not Apple-notarized), macOS may warn on first open. Right-click `Butler.app` and select Open, or run:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Butler.app
@@ -51,8 +51,8 @@ xattr -dr com.apple.quarantine /Applications/Butler.app
 Verify your download checksum (optional):
 
 ```bash
-shasum -a 256 Butler-0.1.3-macos.dmg
-# Expected: 907893192742fe1da8cbfd9e3dac326eb92e2401dcf5baf444cd674ac1caf143
+shasum -a 256 Butler-0.1.4-macos.dmg
+# Expected: a1149852846e1aa545aa6274917ac86bb5a95d57e246830370a85cbc3908932c
 ```
 
 ## Screenshots
@@ -249,11 +249,11 @@ npm test
 # Run real headless browser integration tests
 BUTLER_BROWSER_TEST=1 npm test
 
-# Build and package Butler.app + Butler-0.1.3-macos.dmg into dist-release/
+# Build and package Butler.app + Butler-0.1.4-macos.dmg into dist-release/
 ./macos/ButlerHUD/package-release.sh
 ```
 
-`package-release.sh` compiles TypeScript, compiles `macos/ButlerAX/butler-ax.swift`, builds `ButlerHUD` in release mode, bundles a standalone Node.js 24 binary, signs the bundle (ad-hoc by default, or set `CODESIGN_IDENTITY`), and writes `dist-release/Butler.app` and `dist-release/Butler-0.1.3-macos.dmg`.
+`package-release.sh` compiles TypeScript, compiles `macos/ButlerAX/butler-ax.swift`, builds `ButlerHUD` in release mode, bundles a standalone Node.js 24 binary, signs the bundle (ad-hoc by default, or set `CODESIGN_IDENTITY`), and writes `dist-release/Butler.app` and `dist-release/Butler-0.1.4-macos.dmg`.
 
 ## Repository layout
 
@@ -268,7 +268,7 @@ BUTLER_BROWSER_TEST=1 npm test
 
 ## Current limits
 
-- `Butler-0.1.3-macos.dmg` targets Apple Silicon (`arm64`) and is ad-hoc signed rather than Apple-notarized.
+- `Butler-0.1.4-macos.dmg` targets Apple Silicon (`arm64`) and is ad-hoc signed rather than Apple-notarized.
 - Workspace containment is a policy layer, not an OS sandbox.
 - Shell classification is conservative and taint detection is heuristic.
 - Browser network checks do not intercept WebSocket traffic and cannot prevent all DNS rebinding races.

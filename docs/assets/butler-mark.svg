@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="128" y1="26" x2="128" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D1F25"/>
+      <stop offset="100%" stop-color="#0C0D11"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="128" y1="26" x2="128" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="wingL" x1="60" y1="97" x2="112" y2="159" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#C7C7C7"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="196" y1="97" x2="144" y2="159" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0F0F0"/>
+      <stop offset="100%" stop-color="#BDBDBD"/>
+    </linearGradient>
+  </defs>
+  <rect x="26" y="26" width="204" height="204" rx="46" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M68 97 L108 117 Q112 119 112 123 L112 133 Q112 137 108 139 L68 159 Q60 159 60 151 L60 105 Q60 97 68 97 Z" fill="url(#wingL)"/>
+  <rect x="120" y="116" width="16" height="24" rx="5.5" fill="#7AEBFF"/>
+  <path d="M188 97 L148 117 Q144 119 144 123 L144 133 Q144 137 148 139 L188 159 Q196 159 196 151 L196 105 Q196 97 188 97 Z" fill="url(#wingR)"/>
+</svg>
