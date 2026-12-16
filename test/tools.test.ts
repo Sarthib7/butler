@@ -6,7 +6,7 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
+import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
@@ -145,4 +145,25 @@ test("butler-ax v2 tools register and validate refs, menus, and modifier shortcu
   validateToolArgs(desktopMenuClickTool, { menu: "File", item: "New tab" });
   validateToolArgs(desktopKeyPressTool, { key: "t", modifiers: ["command"] });
   assert.throws(() => desktopKeyPressTool.validate({ key: "t", modifiers: ["super"] }), /unsupported modifier/);
+});
+
+test("desktop.scroll is T1 and accepts only bounded nonzero integer scroll deltas", async () => {
+  assert.equal(toolsByName.get("desktop.scroll"), desktopScrollTool);
+  assert.equal(desktopScrollTool.tier, "T1");
+  validateToolArgs(desktopScrollTool, { dy: -400 });
+  validateToolArgs(desktopScrollTool, { dx: -2000, dy: 2000 });
+  assert.throws(() => validateToolArgs(desktopScrollTool, {}), /nonzero/);
+  assert.throws(() => validateToolArgs(desktopScrollTool, { dx: 0, dy: 0 }), /nonzero/);
+  assert.throws(() => validateToolArgs(desktopScrollTool, { dy: 5000 }), /dy must be an integer/);
+  assert.throws(() => validateToolArgs(desktopScrollTool, { dx: 1.5 }), /dx must be an integer/);
+  assert.throws(() => validateToolArgs(desktopScrollTool, { dx: null }), /dx must be a finite number/);
+  assert.throws(() => validateToolArgs(desktopScrollTool, { dy: -400, extra: 1 }), /unknown argument/);
+  assert.match(await desktopScrollTool.readback({ dy: -400 }, context(process.cwd())), /down \(0, -400\)/);
+});
+
+test("desktop.focused_element is T0 and takes no arguments", () => {
+  assert.equal(toolsByName.get("desktop.focused_element"), desktopFocusedElementTool);
+  assert.equal(desktopFocusedElementTool.tier, "T0");
+  validateToolArgs(desktopFocusedElementTool, {});
+  assert.throws(() => validateToolArgs(desktopFocusedElementTool, { app: "Finder" }), /unknown argument/);
 });

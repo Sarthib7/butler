@@ -14,10 +14,22 @@ struct UIElementOut: Encodable {
   let h: Int
 }
 
+struct VisualFallbackOut: Encodable {
+  let needed: Bool
+  let reason: String?
+}
+
 struct TreeOut: Encodable {
   let app: String
   let window: String
   let elements: [UIElementOut]
+  let visualFallback: VisualFallbackOut
+}
+
+struct ScrollOut: Encodable {
+  let ok = true
+  let dx: Int32
+  let dy: Int32
 }
 
 struct MenuItemOut: Encodable {
@@ -196,6 +208,23 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
   return (front.localizedName ?? "unknown", windowTitle, results)
 }
 
+func emitTree(maxItems: Int) {
+  let collected = collectElements(maxItems: maxItems)
+  let sparse = collected.elements.count <= 2
+  emitJson(TreeOut(
+    app: collected.app,
+    window: collected.window,
+    elements: collected.elements.map { $0.1 },
+    visualFallback: VisualFallbackOut(needed: sparse, reason: sparse ? "sparse_ax_tree" : nil)
+  ))
+}
+
+func focusedElement(_ root: AXUIElement) -> AXUIElement? {
+  guard let element = copyAttr(root, kAXFocusedUIElementAttribute),
+        CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+  return (element as! AXUIElement)
+}
+
 let keyMap: [String: CGKeyCode] = [
   "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
   "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
@@ -211,8 +240,26 @@ let cmd = args.first ?? "tree"
 switch cmd {
 case "tree":
   let maxItems = min(80, max(5, Int(args.dropFirst().first ?? "40") ?? 40))
-  let collected = collectElements(maxItems: maxItems)
-  emitJson(TreeOut(app: collected.app, window: collected.window, elements: collected.elements.map { $0.1 }))
+  emitTree(maxItems: maxItems)
+
+case "focused":
+  let front = NSWorkspace.shared.frontmostApplication
+  let app = front?.localizedName ?? ""
+  let element = front.flatMap { focusedElement(AXUIElementCreateApplication($0.processIdentifier)) }
+    ?? focusedElement(AXUIElementCreateSystemWide())
+  if let element {
+    let role = stringAttr(element, kAXRoleAttribute)
+    let label = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
+      .lazy.map { stringAttr(element, $0) }.first { !$0.isEmpty } ?? ""
+    var value = ""
+    if role != kAXSecureTextFieldSubrole && stringAttr(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole {
+      let rawValue = copyAttr(element, kAXValueAttribute)
+      value = rawValue as? String ?? (rawValue as? NSNumber)?.stringValue ?? ""
+    }
+    emitJson(["app": app, "role": role, "label": label, "value": String(value.prefix(500))])
+  } else {
+    emitJson(["app": app, "role": "", "label": "", "value": ""])
+  }
 
 case "menus":
   guard let front = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application") }
@@ -293,6 +340,18 @@ case "click":
   let res = clickAt(CGPoint(x: x, y: y), durationMs: dur)
   emitJson(MouseActionOut(start: PointOut(x: res.start.x, y: res.start.y), end: PointOut(x: res.end.x, y: res.end.y), method: "click"))
 
+case "scroll":
+  requirePostAccess()
+  guard args.count == 3, let dx = Int32(args[1]), let dy = Int32(args[2]),
+        (-2000...2000).contains(dx), (-2000...2000).contains(dy), dx != 0 || dy != 0 else {
+    fail("usage: butler-ax scroll <dx> <dy> (integer deltas from -2000 to 2000; at least one nonzero)")
+  }
+  guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else {
+    fail("could not create scroll event")
+  }
+  event.post(tap: .cghidEventTap)
+  emitJson(ScrollOut(dx: dx, dy: dy))
+
 case "press":
   guard args.count >= 2 else { fail("usage: butler-ax press <@eN> [durationMs]") }
   let rawRef = args[1].replacingOccurrences(of: "@e", with: "")
@@ -340,10 +399,8 @@ case "key":
   emitJson(["ok": true])
 
 default:
-  if Int(cmd) != nil {
-    let maxItems = min(80, max(5, Int(cmd) ?? 40))
-    let collected = collectElements(maxItems: maxItems)
-    emitJson(TreeOut(app: collected.app, window: collected.window, elements: collected.elements.map { $0.1 }))
+  if let maxItems = Int(cmd) {
+    emitTree(maxItems: min(80, max(5, maxItems)))
   } else {
     fail("unknown butler-ax command: \(cmd)")
   }

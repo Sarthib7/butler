@@ -336,6 +336,46 @@ export const desktopMouseClickTool: ToolDefinition = {
   },
 };
 
+const MAX_SCROLL_DELTA = 2000;
+
+function scrollDeltas(args: JsonObject): { dx: number; dy: number } {
+  const dx = optionalNumber(args, "dx") ?? 0;
+  const dy = optionalNumber(args, "dy") ?? 0;
+  for (const [axis, delta] of Object.entries({ dx, dy })) {
+    if (!Number.isInteger(delta) || Math.abs(delta) > MAX_SCROLL_DELTA) {
+      throw new TypeError(`${axis} must be an integer from -${MAX_SCROLL_DELTA} to ${MAX_SCROLL_DELTA}`);
+    }
+  }
+  if (dx === 0 && dy === 0) throw new TypeError("at least one scroll delta must be nonzero");
+  return { dx, dy };
+}
+
+export const desktopScrollTool: ToolDefinition = {
+  name: "desktop.scroll",
+  description: "Scroll the macOS UI in pixels. Positive dx scrolls left; positive dy scrolls up.",
+  tier: "T1",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      dx: { type: "integer", minimum: -MAX_SCROLL_DELTA, maximum: MAX_SCROLL_DELTA },
+      dy: { type: "integer", minimum: -MAX_SCROLL_DELTA, maximum: MAX_SCROLL_DELTA },
+    },
+  },
+  validate: scrollDeltas,
+  readback(args) {
+    const { dx, dy } = scrollDeltas(args);
+    const directions = [dy > 0 ? "up" : dy < 0 ? "down" : "", dx > 0 ? "left" : dx < 0 ? "right" : ""];
+    return `Scroll ${directions.filter(Boolean).join(" and ")} (${dx}, ${dy})`;
+  },
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const { dx, dy } = scrollDeltas(args);
+    await runButlerAx(["scroll", String(dx), String(dy)], context, 5_000);
+    return { content: `scrolled (${dx}, ${dy})`, data: { dx, dy } };
+  },
+};
+
 export const desktopScreenshotTool: ToolDefinition = {
   name: "desktop.screenshot",
   description: "Capture the macOS screen into the workspace with screencapture.",
@@ -429,18 +469,48 @@ export const desktopUiTreeTool: ToolDefinition = {
     const output = butlerAxBinary()
       ? await runButlerAx(["tree", String(maxElements)], context, 5_000)
       : await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
-    const parsed = JSON.parse(output) as { app?: string; window?: string; elements?: Array<{ ref?: string; role: string; label: string; x: number; y: number; w: number; h: number }> };
+    const parsed = JSON.parse(output) as {
+      app?: string;
+      window?: string;
+      elements?: Array<{ ref?: string; role: string; label: string; x: number; y: number; w: number; h: number }>;
+      visualFallback?: { needed: boolean; reason?: string };
+    };
     const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
+    const visualFallbackReason = parsed.visualFallback?.reason;
     const lines = elements.map((el, idx) => `${el.ref ?? `@e${idx + 1}`} [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
     const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
     return {
       content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed in the focused window)`,
-      data: { app: parsed.app ?? "", window: parsed.window ?? "", count: elements.length },
+      data: {
+        app: parsed.app ?? "",
+        window: parsed.window ?? "",
+        count: elements.length,
+        visualFallbackNeeded: Boolean(parsed.visualFallback?.needed),
+        ...(visualFallbackReason !== undefined ? { visualFallbackReason } : {}),
+      },
       untrusted: true,
     };
   },
 };
 
+export const desktopFocusedElementTool: ToolDefinition = {
+  name: "desktop.focused_element",
+  description: "Read the role, label, and value of the focused macOS UI element.",
+  tier: "T0",
+  schema: { type: "object", additionalProperties: false, properties: {} },
+  validate() {},
+  readback: () => "Read the focused UI element in the frontmost application",
+  async execute(_args, context): Promise<ToolResult> {
+    requireMac();
+    const output = await runButlerAx(["focused"], context, 5_000);
+    const { app, role, label, value } = JSON.parse(output) as { app: string; role: string; label: string; value: string };
+    return {
+      content: `Focused element in ${app || "unknown app"}: ${role || "(none)"}${label ? ` ${JSON.stringify(label)}` : ""}${value ? ` = ${JSON.stringify(value)}` : ""}`,
+      data: { app, role, label, value },
+      untrusted: true,
+    };
+  },
+};
 
 export const desktopPressElementTool: ToolDefinition = {
   name: "desktop.press_element",
