@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseMousePoint, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeResult } from "./desktop-driver.js";
+import { parseMousePoint, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeResult } from "./desktop-driver.js";
 import { runProcess, sanitizedEnv } from "./process.js";
 
 export type WindowsScriptRunner = (args: string[], context: DesktopExecContext, timeoutMs: number) => Promise<string>;
@@ -11,11 +11,13 @@ async function runWindowsScript(args: string[], context: DesktopExecContext, tim
   context.signal?.throwIfAborted();
   const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
   const powershell = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const drag = args[0] === "drag";
   const result = await runProcess(
     [powershell, "-NoProfile", "-NonInteractive", "-Mta", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, ...args],
     {
       cwd: context.workspace,
-      env: { ...sanitizedEnv(), SystemRoot: systemRoot, WINDIR: systemRoot },
+      env: { ...sanitizedEnv(), SystemRoot: systemRoot, WINDIR: systemRoot, ...(drag ? { BUTLER_DRAG_CANCEL_ON_EOF: "1" } : {}) },
+      cancelViaStdin: drag,
       timeoutMs,
       ...(context.signal ? { signal: context.signal } : {}),
     },
@@ -89,6 +91,10 @@ export class WindowsDesktopDriver implements DesktopDriver {
 
   mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
     return this.mouseAction(["click", String(x), String(y), String(durationMs)], context);
+  }
+
+  mouseDrag(points: MousePoint[], durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    return this.mouseAction(["drag", serializeMousePoints(points), String(durationMs)], context);
   }
 
   scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void> {

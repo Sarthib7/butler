@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 import SwiftUI
 
 struct AudioBarsView: View {
@@ -73,7 +74,7 @@ struct HUDPillView: View {
             .foregroundStyle(state.transcript.isEmpty ? Color.white.opacity(0.62) : Color.white)
             .lineLimit(1)
             .truncationMode(.head)
-            .frame(maxWidth: 280, alignment: .leading)
+            .frame(width: 280, alignment: .leading)
           Button("End") {
             state.endConversation()
           }
@@ -91,7 +92,7 @@ struct HUDPillView: View {
             .foregroundStyle(Color.white)
             .lineLimit(1)
             .truncationMode(.tail)
-            .frame(maxWidth: 180, alignment: .leading)
+            .frame(width: 180, alignment: .leading)
           Button("Take over · Esc") {
             state.takeOver()
           }
@@ -230,94 +231,139 @@ struct HUDPillView: View {
 }
 
 @MainActor
-final class CursorBadgeModel: ObservableObject {
-  @Published var tag = "ACTIVE"
-  @Published var pulseId = 0
-}
+final class CursorReticleNSView: NSView {
+  private let outer = CAShapeLayer()
+  private let inner = CAShapeLayer()
+  private let ripple = CAShapeLayer()
+  private let chip = CALayer()
+  private let text = CATextLayer()
+  private let font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold)
+  private let cyan = NSColor(srgbRed: 0.36, green: 0.96, blue: 1, alpha: 1).cgColor
+  private(set) var statusTag = ""
 
-struct CyberpunkCursorReticleView: View {
-  @ObservedObject var model: CursorBadgeModel
-  @State private var outerSpin = 0.0
-  @State private var innerSpin = 0.0
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    let root = CALayer()
+    layer = root
+    wantsLayer = true
 
-  var body: some View {
-    HStack(spacing: 5) {
-      ZStack {
-        Circle()
-          .stroke(
-            AngularGradient(
-              colors: [.cyan, Color(red: 0.68, green: 0.30, blue: 1.0), .cyan],
-              center: .center
-            ),
-            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 3])
-          )
-          .frame(width: 28, height: 28)
-          .rotationEffect(.degrees(outerSpin))
-          .shadow(color: .cyan.opacity(0.72), radius: 3)
+    configureRing(outer, size: 28, color: cyan, width: 1.6)
+    outer.lineDashPattern = [5, 3]
+    outer.shadowColor = cyan
+    outer.shadowRadius = 3
+    outer.shadowOpacity = 0.8
+    root.addSublayer(outer)
 
-        Circle()
-          .stroke(
-            AngularGradient(colors: [.pink, .cyan, .pink], center: .center),
-            style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [1, 2])
-          )
-          .frame(width: 19, height: 19)
-          .rotationEffect(.degrees(innerSpin))
+    configureRing(inner, size: 18, color: NSColor(srgbRed: 0.82, green: 0.32, blue: 1, alpha: 1).cgColor, width: 1)
+    inner.lineDashPattern = [1, 2]
+    root.addSublayer(inner)
 
-        ForEach(0..<4) { tick in
-          Capsule()
-            .fill(.cyan.opacity(0.78))
-            .frame(width: 1, height: 3)
-            .offset(y: -11.5)
-            .rotationEffect(.degrees(Double(tick) * 90))
-        }
-
-        Circle()
-          .fill(.cyan)
-          .frame(width: 3.5, height: 3.5)
-          .shadow(color: .cyan, radius: 4)
-
-        Circle()
-          .strokeBorder(.cyan, lineWidth: 1)
-          .frame(width: 24, height: 24)
-          .keyframeAnimator(initialValue: 1.0, trigger: model.pulseId) { ring, progress in
-            ring.scaleEffect(0.65 + progress * 0.7).opacity(0.7 * (1 - progress))
-          } keyframes: { _ in
-            MoveKeyframe(0)
-            CubicKeyframe(1, duration: 0.45)
-          }
-      }
-      .frame(width: 32, height: 32)
-
-      Text(model.tag)
-        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-        .tracking(0.8)
-        .foregroundStyle(.white)
-        .lineLimit(1)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3.5)
-        .background(
-          Capsule()
-            .fill(Color(red: 0.05, green: 0.06, blue: 0.10).opacity(0.92))
-            .overlay(
-              Capsule()
-                .strokeBorder(
-                  LinearGradient(
-                    colors: [Color.cyan.opacity(0.85), Color(red: 0.85, green: 0.2, blue: 0.75).opacity(0.7)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                  ),
-                  lineWidth: 1
-                )
-            )
-            .shadow(color: Color.cyan.opacity(0.35), radius: 8, y: 2)
-        )
-        .frame(maxWidth: 86, alignment: .leading)
+    let ticks = CAShapeLayer()
+    let marks = CGMutablePath()
+    for (start, end) in [
+      (CGPoint(x: 16, y: 28), CGPoint(x: 16, y: 31)),
+      (CGPoint(x: 16, y: 5), CGPoint(x: 16, y: 8)),
+      (CGPoint(x: 3, y: 18), CGPoint(x: 6, y: 18)),
+      (CGPoint(x: 26, y: 18), CGPoint(x: 29, y: 18)),
+    ] {
+      marks.move(to: start)
+      marks.addLine(to: end)
     }
-    .fixedSize()
-    .onAppear {
-      withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) { outerSpin = 360 }
-      withAnimation(.linear(duration: 1.8).repeatForever(autoreverses: false)) { innerSpin = -360 }
+    ticks.path = marks
+    ticks.strokeColor = cyan.copy(alpha: 0.68)
+    ticks.lineCap = .round
+    root.addSublayer(ticks)
+
+    let dot = CALayer()
+    dot.frame = CGRect(x: 14, y: 16, width: 4, height: 4)
+    dot.cornerRadius = 2
+    dot.backgroundColor = cyan
+    dot.shadowColor = cyan
+    dot.shadowRadius = 4
+    dot.shadowOpacity = 1
+    dot.shadowOffset = .zero
+    root.addSublayer(dot)
+
+    configureRing(ripple, size: 24, color: cyan, width: 1)
+    ripple.opacity = 0
+    root.addSublayer(ripple)
+
+    chip.backgroundColor = NSColor(srgbRed: 0.05, green: 0.06, blue: 0.10, alpha: 0.93).cgColor
+    chip.borderColor = cyan.copy(alpha: 0.64)
+    chip.borderWidth = 0.8
+    chip.cornerRadius = 9
+    root.addSublayer(chip)
+    text.alignmentMode = .center
+    text.truncationMode = .end
+    chip.addSublayer(text)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    text.contentsScale = window?.backingScaleFactor ?? 1
+  }
+
+  func setTag(_ tag: String) -> NSSize {
+    statusTag = tag
+    let label = NSAttributedString(string: tag, attributes: [
+      .font: font, .foregroundColor: NSColor.white, .kern: 0.8,
+    ])
+    let size = label.size()
+    let width = min(86, ceil(size.width) + 14)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    text.contentsScale = window?.backingScaleFactor ?? 1
+    chip.frame = CGRect(x: 37, y: 9, width: width, height: 18)
+    text.frame = CGRect(x: 7, y: (18 - ceil(size.height)) / 2, width: width - 14, height: ceil(size.height))
+    text.string = label
+    CATransaction.commit()
+
+    let scale = CABasicAnimation(keyPath: "transform.scale")
+    scale.fromValue = 0.65
+    scale.toValue = 1.35
+    let opacity = CABasicAnimation(keyPath: "opacity")
+    opacity.fromValue = 0.8
+    opacity.toValue = 0
+    scale.duration = 0.45
+    opacity.duration = scale.duration
+    let pulse = CAAnimationGroup()
+    pulse.animations = [scale, opacity]
+    pulse.duration = scale.duration
+    pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    ripple.add(pulse, forKey: "tag")
+    return NSSize(width: 37 + width + 4, height: 36)
+  }
+
+  func setSpinning(_ spinning: Bool) {
+    if spinning {
+      spin(outer, angle: -2 * .pi, duration: 2.4)
+      spin(inner, angle: 2 * .pi, duration: 1.8)
+    } else {
+      outer.removeAnimation(forKey: "spin")
+      inner.removeAnimation(forKey: "spin")
     }
+  }
+
+  private func configureRing(_ ring: CAShapeLayer, size: CGFloat, color: CGColor, width: CGFloat) {
+    ring.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+    ring.position = CGPoint(x: 16, y: 18)
+    ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: width / 2, dy: width / 2), transform: nil)
+    ring.strokeColor = color
+    ring.fillColor = nil
+    ring.lineWidth = width
+    ring.lineCap = .round
+    ring.shadowOffset = .zero
+  }
+
+  private func spin(_ ring: CAShapeLayer, angle: Double, duration: Double) {
+    let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+    rotation.fromValue = 0
+    rotation.toValue = angle
+    rotation.duration = duration
+    rotation.repeatCount = .infinity
+    ring.add(rotation, forKey: "spin")
   }
 }
 
@@ -345,23 +391,22 @@ final class HUDPanelController {
 
   func setVisible(_ visible: Bool) {
     if visible {
-      reposition()
+      let fitting = hostingView.fittingSize
+      let size = NSSize(width: max(240, fitting.width), height: max(48, fitting.height))
+      if !panel.isVisible || panel.frame.size != size { reposition(size: size) }
       if !panel.isVisible { panel.orderFrontRegardless() }
     } else if panel.isVisible {
       panel.orderOut(nil)
     }
   }
 
-  func reposition() {
-    let fitting = hostingView.fittingSize
-    let width = max(240, fitting.width)
-    let height = max(48, fitting.height)
+  private func reposition(size: NSSize) {
     let mouse = NSEvent.mouseLocation
     let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
     let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-    let x = visibleFrame.midX - width / 2
+    let x = visibleFrame.midX - size.width / 2
     let y = visibleFrame.minY + 28
-    let frame = NSRect(x: x, y: y, width: width, height: height)
+    let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
     if panel.frame != frame { panel.setFrame(frame, display: true) }
   }
 }
@@ -369,13 +414,11 @@ final class HUDPanelController {
 @MainActor
 final class CursorBadgeController {
   private let panel: NSPanel
-  private let hostingView: NSHostingView<CyberpunkCursorReticleView>
-  private let model = CursorBadgeModel()
+  private let reticle = CursorReticleNSView(frame: .zero)
   private var followTimer: Timer?
-  private var panelSize = NSSize(width: 116, height: 36)
+  private var panelSize = NSSize(width: 80, height: 36)
 
   init() {
-    hostingView = NSHostingView(rootView: CyberpunkCursorReticleView(model: model))
     panel = NSPanel(
       contentRect: NSRect(origin: .zero, size: panelSize),
       styleMask: [.borderless, .nonactivatingPanel],
@@ -388,21 +431,19 @@ final class CursorBadgeController {
     panel.ignoresMouseEvents = true
     panel.level = .screenSaver
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-    panel.contentView = hostingView
+    panel.contentView = reticle
   }
 
   func update(visible: Bool, label: String) {
     if visible && !label.isEmpty {
-      if model.tag != label {
-        model.tag = label
-        model.pulseId += 1
-        let fitting = hostingView.fittingSize
-        panelSize = NSSize(width: max(116, fitting.width), height: max(36, fitting.height))
+      if reticle.statusTag != label {
+        panelSize = reticle.setTag(label)
         panel.setContentSize(panelSize)
         updatePosition()
       }
       if followTimer == nil {
         updatePosition()
+        reticle.setSpinning(true)
         panel.orderFrontRegardless()
         let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
           MainActor.assumeIsolated {
@@ -412,9 +453,10 @@ final class CursorBadgeController {
         RunLoop.main.add(timer, forMode: .common)
         followTimer = timer
       }
-    } else {
+    } else if followTimer != nil {
       followTimer?.invalidate()
       followTimer = nil
+      reticle.setSpinning(false)
       panel.orderOut(nil)
     }
   }
@@ -433,94 +475,129 @@ enum EdgeGlowMode: Hashable {
 }
 
 @MainActor
-final class EdgeGlowModel: ObservableObject {
-  @Published var mode: EdgeGlowMode = .off
-}
+final class EdgeGlowLayerView: NSView {
+  private let glow = CALayer()
+  private let breathing = CALayer()
+  private let edges = (0..<4).map { _ in CAGradientLayer() }
+  private let border = CAShapeLayer()
+  private var mode: EdgeGlowMode = .off
+  private static let transitionDuration = 0.25
 
-struct EdgeGlowView: View {
-  @ObservedObject var model: EdgeGlowModel
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    let root = CALayer()
+    layer = root
+    wantsLayer = true
+    glow.opacity = 0
+    root.addSublayer(glow)
+    glow.addSublayer(breathing)
 
-  var body: some View {
-    ZStack {
-      if model.mode != .off {
-        EdgeGlowPalette(mode: model.mode)
-          .id(model.mode)
-          .transition(.opacity)
+    let directions: [(CGPoint, CGPoint)] = [
+      (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)),
+      (CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)),
+      (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)),
+      (CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5)),
+    ]
+    for (edge, (start, end)) in zip(edges, directions) {
+      edge.startPoint = start
+      edge.endPoint = end
+      edge.locations = [0, 0.45, 1]
+      breathing.addSublayer(edge)
+    }
+    border.fillColor = nil
+    border.lineWidth = 2
+    border.cornerRadius = 12
+    border.shadowRadius = 10
+    border.shadowOpacity = 0.75
+    border.shadowOffset = .zero
+    breathing.addSublayer(border)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    let width = bounds.width
+    let height = bounds.height
+    let depth: CGFloat = 44
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    glow.frame = bounds
+    breathing.frame = glow.bounds
+    edges[0].frame = CGRect(x: 0, y: height - depth, width: width, height: depth)
+    edges[1].frame = CGRect(x: 0, y: 0, width: width, height: depth)
+    edges[2].frame = CGRect(x: 0, y: 0, width: depth, height: height)
+    edges[3].frame = CGRect(x: width - depth, y: 0, width: depth, height: height)
+    border.frame = breathing.bounds
+    let path = CGPath(roundedRect: border.bounds.insetBy(dx: 1, dy: 1), cornerWidth: 12, cornerHeight: 12, transform: nil)
+    border.path = path
+    border.shadowPath = path.copy(strokingWithWidth: border.lineWidth, lineCap: .round, lineJoin: .round, miterLimit: 0)
+    CATransaction.commit()
+  }
+
+  func setMode(_ mode: EdgeGlowMode) {
+    guard mode != self.mode else { return }
+    self.mode = mode
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if mode != .off {
+      let palette = Self.palette(for: mode).map { r, g, b in
+        CGColor(red: r, green: g, blue: b, alpha: 1)
+      }
+      for (edge, color) in zip(edges, palette) {
+        let stops = [0.38, 0.12, 0.0].compactMap { color.copy(alpha: $0) }
+        animate(edge, key: "colors", to: stops)
+      }
+      animate(border, key: "strokeColor", to: palette[0])
+      animate(border, key: "shadowColor", to: palette[0])
+      if breathing.animation(forKey: "breathing") == nil {
+        let breath = CABasicAnimation(keyPath: "opacity")
+        breath.fromValue = 0.65
+        breath.toValue = 1.0
+        breath.duration = 1.6
+        breath.autoreverses = true
+        breath.repeatCount = .infinity
+        breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        breathing.add(breath, forKey: "breathing")
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .ignoresSafeArea()
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
-    .animation(.easeInOut(duration: 0.3), value: model.mode)
+    animate(glow, key: "opacity", to: mode == .off ? 0.0 : 1.0)
+    CATransaction.commit()
   }
-}
 
-private struct EdgeGlowPalette: View {
-  let mode: EdgeGlowMode
+  func stopBreathing() {
+    breathing.removeAnimation(forKey: "breathing")
+  }
 
-  private var colors: (first: Color, middle: Color, last: Color) {
+  private func animate(_ layer: CALayer, key: String, to value: Any) {
+    let current = layer.presentation()?.value(forKeyPath: key) ?? layer.value(forKeyPath: key)
+    layer.setValue(value, forKeyPath: key)
+    if let current {
+      let animation = CABasicAnimation(keyPath: key)
+      animation.fromValue = current
+      animation.toValue = value
+      animation.duration = Self.transitionDuration
+      animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      layer.add(animation, forKey: key)
+    }
+  }
+
+  private static func palette(for mode: EdgeGlowMode) -> [(CGFloat, CGFloat, CGFloat)] {
     switch mode {
-    case .off:
-      return (.clear, .clear, .clear)
-    case .listening:
-      return (.cyan, Color(red: 0.2, green: 0.44, blue: 1), Color(red: 0.72, green: 0.50, blue: 1))
-    case .working:
-      return (.cyan, Color(red: 0.55, green: 0.25, blue: 1), Color(red: 1, green: 0.19, blue: 0.70))
-    case .approval:
-      return (Color(red: 1, green: 0.61, blue: 0.17), Color(red: 1, green: 0.37, blue: 0.32), Color(red: 1, green: 0.83, blue: 0.32))
+    case .off: return []
+    case .listening: return [(0.2, 0.94, 1), (0.26, 0.56, 1), (0.2, 0.56, 1), (0.60, 0.43, 1)]
+    case .working: return [(0.24, 0.92, 1), (0.66, 0.32, 1), (0.53, 0.25, 1), (1, 0.24, 0.70)]
+    case .approval: return [(1, 0.64, 0.25), (1, 0.45, 0.32), (1, 0.62, 0.22), (1, 0.82, 0.32)]
     }
-  }
-
-  var body: some View {
-    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-      let time = timeline.date.timeIntervalSinceReferenceDate
-      let pulse = (1 + sin(time * .pi / 1.8)) / 2
-      let palette = colors
-      let rim = AngularGradient(
-        colors: [palette.first, palette.middle, palette.last, palette.first],
-        center: .center,
-        angle: .degrees(time.truncatingRemainder(dividingBy: 4.8) * 75)
-      )
-      let border = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-      ZStack {
-        Color.clear
-          .overlay(alignment: .top) {
-            wash(palette.first, edge: .top, inward: .bottom).frame(height: 56)
-          }
-          .overlay(alignment: .bottom) {
-            wash(palette.last, edge: .bottom, inward: .top).frame(height: 56)
-          }
-          .overlay(alignment: .leading) {
-            wash(palette.middle, edge: .leading, inward: .trailing).frame(width: 56)
-          }
-          .overlay(alignment: .trailing) {
-            wash(palette.last, edge: .trailing, inward: .leading).frame(width: 56)
-          }
-          .opacity(0.24 + 0.10 * pulse)
-
-        border.strokeBorder(rim, lineWidth: 8)
-          .blur(radius: 7)
-          .opacity(0.48 + 0.20 * pulse)
-
-        border.strokeBorder(rim, lineWidth: 1.8)
-      }
-    }
-  }
-
-  private func wash(_ color: Color, edge: UnitPoint, inward: UnitPoint) -> some View {
-    LinearGradient(colors: [color, color.opacity(0.32), color.opacity(0)], startPoint: edge, endPoint: inward)
   }
 }
 
 @MainActor
 final class EdgeGlowController {
-  private let model = EdgeGlowModel()
-  private var panels: [NSPanel] = []
+  private var overlays: [(panel: NSPanel, view: EdgeGlowLayerView)] = []
   private var screenFrames: [NSRect] = []
   private var currentMode: EdgeGlowMode = .off
-  private var revision = 0
+  private var hideTask: Task<Void, Never>?
   private var screenObserver: AnyCancellable?
 
   init() {
@@ -536,55 +613,41 @@ final class EdgeGlowController {
     if mode == .off {
       guard currentMode != .off else { return }
       currentMode = .off
-      revision += 1
-      let closingRevision = revision
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.25
-        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        for panel in panels { panel.animator().alphaValue = 0 }
-      } completionHandler: { [weak self] in
-        Task { @MainActor [weak self] in
-          guard let self, self.revision == closingRevision else { return }
-          for panel in self.panels { panel.orderOut(nil) }
-          self.model.mode = .off
+      for overlay in overlays { overlay.view.setMode(.off) }
+      hideTask = Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled, let self else { return }
+        for overlay in self.overlays {
+          overlay.panel.orderOut(nil)
+          overlay.view.stopBreathing()
         }
       }
       return
     }
 
+    hideTask?.cancel()
     let frames = NSScreen.screens.map(\.frame).sorted {
       ($0.minX, $0.minY, $0.width, $0.height) < ($1.minX, $1.minY, $1.width, $1.height)
     }
     if frames != screenFrames {
       rebuildPanels(frames: frames)
     }
-    let wasOff = currentMode == .off
-    if currentMode != mode {
-      currentMode = mode
-      revision += 1
-      model.mode = mode
-    }
-    for panel in panels {
+    currentMode = mode
+    for (panel, view) in overlays {
       if !panel.isVisible {
-        panel.alphaValue = 1
         panel.orderFrontRegardless()
-      } else if wasOff {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.25
-          panel.animator().alphaValue = 1
-        }
       }
+      view.setMode(mode)
     }
   }
 
   private func rebuildPanels(frames: [NSRect]) {
-    for panel in panels {
-      panel.orderOut(nil)
+    for overlay in overlays {
+      overlay.panel.orderOut(nil)
     }
     screenFrames = frames
-    panels = frames.map { frame in
-      let hosting = NSHostingView(rootView: EdgeGlowView(model: model))
-      hosting.frame = NSRect(origin: .zero, size: frame.size)
+    overlays = frames.map { frame in
+      let glow = EdgeGlowLayerView(frame: NSRect(origin: .zero, size: frame.size))
       let panel = NSPanel(
         contentRect: frame,
         styleMask: [.borderless, .nonactivatingPanel],
@@ -597,8 +660,8 @@ final class EdgeGlowController {
       panel.ignoresMouseEvents = true
       panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
       panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-      panel.contentView = hosting
-      return panel
+      panel.contentView = glow
+      return (panel, glow)
     }
   }
 }

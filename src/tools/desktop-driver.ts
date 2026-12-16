@@ -21,6 +21,7 @@ export interface DesktopDriver {
   mousePosition(context: DesktopExecContext): Promise<MousePoint>;
   mouseMove(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData>;
   mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData>;
+  mouseDrag(points: MousePoint[], durationMs: number, context: DesktopExecContext): Promise<MouseActionData>;
   scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void>;
   uiTree(maxElements: number, context: DesktopExecContext): Promise<UiTreeResult>;
   focusedElement(context: DesktopExecContext): Promise<FocusedElementResult>;
@@ -43,4 +44,8 @@ export function parseMousePoint(value: unknown, name: string): MousePoint {
     throw new Error(`mouse helper returned invalid ${name}`);
   }
   return { x: point.x, y: point.y };
+}
+
+export function serializeMousePoints(points: MousePoint[]): string {
+  return points.map(({ x, y }) => `${x},${y}`).join(";");
 }

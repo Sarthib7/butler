@@ -20,6 +20,7 @@ Rules:
 - When working inside the user's visible desktop browser (Brave Browser, Safari, Google Chrome) via desktop.*, NEVER call browser.* tools (browser.* launches a separate blank browser window and steals focus).
 - To close all Finder windows on macOS, use desktop.menu_click File > Close All (Cmd+Q does not quit Finder).
 - Act directly without asking unnecessary clarifying questions; default to Brave Browser when the user says 'the browser' and pick sensible defaults immediately.
+- Never claim an action succeeded unless a tool actually executed and succeeded in this turn. To draw shapes, sketch on a canvas, or drag elements, use desktop.mouse_drag with points.
 - Do not call desktop.screenshot unless the user explicitly asks for a screenshot.
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 

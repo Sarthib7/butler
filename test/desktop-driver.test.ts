@@ -61,6 +61,18 @@ test("Windows driver parses cursor movement and UI Automation presses", async (t
   ]);
 });
 
+test("Windows driver marshals a drag as one polyline argument", async (t) => {
+  const start = { x: -600.25, y: 1080 };
+  const end = { x: -500, y: 920 };
+  const response = { start, end, method: "drag" };
+  const runner = t.mock.fn<WindowsScriptRunner>(async () => JSON.stringify(response));
+  const driver = new WindowsDesktopDriver(runner);
+  assert.deepEqual(await driver.mouseDrag([start, { x: -505, y: 914.5 }, end], 400, context), response);
+  assert.deepEqual(runner.mock.calls[0]?.arguments, [
+    ["drag", "-600.25,1080;-505,914.5;-500,920", "400"], context, 10_000,
+  ]);
+});
+
 test("Windows driver parses frontmost, tree, focus, and menu records", async (t) => {
   const app = "notepad";
   const tree = {
