@@ -4,7 +4,7 @@ Menu-bar voice HUD for Butler on macOS.
 
 ## What it does
 
-- Tap `Fn` anywhere on macOS to start or stop a one-on-one voice conversation.
+- Press `Fn + Command` (or `Fn + Control`) anywhere on macOS to start or stop a one-on-one voice conversation.
 - Uses on-device Apple Speech (`SFSpeechRecognizer` + `AVAudioEngine` with voice processing) with live partial text, audio bars, and automatic end-of-turn detection.
 - Speaks Butler replies aloud via `AVSpeechSynthesizer` and stops speaking immediately when you start talking (barge-in).
 - Shows an animated click-through screen-edge glow across active displays while listening, working, or waiting for approval.
@@ -32,4 +32,4 @@ BUTLER_TOKEN=dev-token npm run dev -- serve
 BUTLER_URL=http://127.0.0.1:4777 BUTLER_TOKEN=dev-token open ./macos/ButlerHUD/.build/ButlerHUD.app
 ```
 
-On first `Fn` tap, macOS asks for Microphone and Speech Recognition access. Global `Fn` and `Esc` monitoring also requires Accessibility or Input Monitoring permission for `ButlerHUD`.
+On first trigger, macOS asks for Microphone and Speech Recognition access. Global `Fn` and `Esc` monitoring also requires Accessibility or Input Monitoring permission for `ButlerHUD`.

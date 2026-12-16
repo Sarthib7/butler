@@ -35,7 +35,7 @@ struct HUDPillView: View {
             .frame(width: 9, height: 9)
             .shadow(color: Color.cyan.opacity(0.8), radius: 5)
           AudioBarsView(level: state.audioLevel)
-          Text(state.transcript.isEmpty ? "Listening… speak naturally (tap Fn to stop)" : state.transcript)
+          Text(state.transcript.isEmpty ? "Listening… speak naturally (Fn+Cmd to stop)" : state.transcript)
             .font(.system(size: 13.5, weight: .medium))
             .foregroundStyle(state.transcript.isEmpty ? Color.white.opacity(0.65) : Color.white)
             .lineLimit(2)
