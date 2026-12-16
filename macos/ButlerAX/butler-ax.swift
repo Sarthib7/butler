@@ -344,8 +344,8 @@ func emitTree(maxItems: Int) {
   ))
 }
 
-func focusedElement(_ root: AXUIElement) -> AXUIElement? {
-  return asAXElement(copyAttr(root, kAXFocusedUIElementAttribute))
+func focusedElement(_ root: AXUIElement, deadline: CFAbsoluteTime) -> AXUIElement? {
+  return asAXElement(copyAttr(root, kAXFocusedUIElementAttribute, deadline: deadline))
 }
 
 let keyMap: [String: CGKeyCode] = [
@@ -366,17 +366,18 @@ case "tree":
   emitTree(maxItems: maxItems)
 
 case "focused":
+  let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let front = NSWorkspace.shared.frontmostApplication
   let app = front?.localizedName ?? ""
-  let element = front.flatMap { focusedElement(AXUIElementCreateApplication($0.processIdentifier)) }
-    ?? focusedElement(AXUIElementCreateSystemWide())
+  let element = front.flatMap { focusedElement(AXUIElementCreateApplication($0.processIdentifier), deadline: deadline) }
+    ?? focusedElement(AXUIElementCreateSystemWide(), deadline: deadline)
   if let element {
-    let role = stringAttr(element, kAXRoleAttribute)
+    let role = stringAttr(element, kAXRoleAttribute, deadline: deadline)
     let label = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
-      .lazy.map { stringAttr(element, $0) }.first { !$0.isEmpty } ?? ""
+      .lazy.map { stringAttr(element, $0, deadline: deadline) }.first { !$0.isEmpty } ?? ""
     var value = ""
-    if role != kAXSecureTextFieldSubrole && stringAttr(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole {
-      let rawValue = copyAttr(element, kAXValueAttribute)
+    if role != kAXSecureTextFieldSubrole && stringAttr(element, kAXSubroleAttribute, deadline: deadline) != kAXSecureTextFieldSubrole {
+      let rawValue = copyAttr(element, kAXValueAttribute, deadline: deadline)
       value = rawValue as? String ?? (rawValue as? NSNumber)?.stringValue ?? ""
     }
     emitJson(["app": app, "role": role, "label": label, "value": String(value.prefix(500))])
@@ -386,17 +387,20 @@ case "focused":
 
 case "menus":
   guard let front = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application") }
+  let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let maxItems = min(120, max(10, Int(args.dropFirst().first ?? "80") ?? 80))
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
   var items: [MenuItemOut] = []
-  if let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute)) {
-    for top in axChildren(menuBar) {
-      let menuTitle = stringAttr(top, kAXTitleAttribute)
+  if let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute, deadline: deadline)) {
+    for top in axChildren(menuBar, deadline: deadline) {
+      if CFAbsoluteTimeGetCurrent() >= deadline { break }
+      let menuTitle = stringAttr(top, kAXTitleAttribute, deadline: deadline)
       if menuTitle.isEmpty || menuTitle == "Apple" { continue }
-      for sub in axChildren(top) {
-        for item in axChildren(sub) {
-          if items.count >= maxItems { break }
-          let title = stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+      for sub in axChildren(top, deadline: deadline) {
+        if CFAbsoluteTimeGetCurrent() >= deadline { break }
+        for item in axChildren(sub, deadline: deadline) {
+          if items.count >= maxItems || CFAbsoluteTimeGetCurrent() >= deadline { break }
+          let title = stringAttr(item, kAXTitleAttribute, deadline: deadline).trimmingCharacters(in: .whitespacesAndNewlines)
           if !title.isEmpty {
             items.append(MenuItemOut(menu: menuTitle, title: title))
           }
@@ -409,19 +413,23 @@ case "menus":
 
 case "menu-press":
   guard args.count >= 3 else { fail("usage: butler-ax menu-press <menu> <item>") }
+  let deadline = CFAbsoluteTimeGetCurrent() + 0.50
   let targetMenu = args[1].lowercased()
   let targetItem = args[2].lowercased()
   guard let front = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application") }
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
-  guard let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute)) else {
+  guard let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute, deadline: deadline)) else {
     fail("menu bar unavailable")
   }
   var pressed = false
-  for top in axChildren(menuBar) {
-    if stringAttr(top, kAXTitleAttribute).lowercased() != targetMenu { continue }
-    for sub in axChildren(top) {
-      for item in axChildren(sub) {
-        if stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetItem {
+  for top in axChildren(menuBar, deadline: deadline) {
+    if CFAbsoluteTimeGetCurrent() >= deadline { break }
+    if stringAttr(top, kAXTitleAttribute, deadline: deadline).lowercased() != targetMenu { continue }
+    for sub in axChildren(top, deadline: deadline) {
+      if CFAbsoluteTimeGetCurrent() >= deadline { break }
+      for item in axChildren(sub, deadline: deadline) {
+        if CFAbsoluteTimeGetCurrent() >= deadline { break }
+        if stringAttr(item, kAXTitleAttribute, deadline: deadline).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetItem {
           let err = AXUIElementPerformAction(item, kAXPressAction as CFString)
           if err != .success { fail("AXPress failed on menu item (code \(err.rawValue))") }
           pressed = true

@@ -203,7 +203,7 @@ final class AppSettings {
       let name = parts[0].trimmingCharacters(in: .whitespaces)
       guard name == "OPENAI_API_KEY" || name == "export OPENAI_API_KEY" else { continue }
       var value = parts[1].trimmingCharacters(in: .whitespaces)
-      if value.count >= 2, value.first == value.last, value.first == "\"" || value.first == "'" {
+      if value.count >= 2, value.first == value.last, (value.first == "\"" || value.first == "'") {
         value = String(value.dropFirst().dropLast())
       }
       guard value.hasPrefix("sk-"), value.range(of: #"^sk-[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return }
