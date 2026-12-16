@@ -42,6 +42,7 @@ export class OpenAiCompatibleProvider implements ChatProvider {
     const apiKey = this.config.apiKeyEnv ? process.env[this.config.apiKeyEnv] : undefined;
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),

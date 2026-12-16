@@ -70,7 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
        await daemonManager.startIfNeeded(settings: settings, allowBundled: false) { return }
     guard !quitting else { return }
     settings.importLegacyOpenAIKeyOnce()
-    if !settings.hasAPIKey(for: settings.provider) || !AXIsProcessTrusted() {
+    if (settings.requiresAPIKey && !settings.hasAPIKey(for: settings.provider)) ||
+       settings.effectiveModel.isEmpty || !AXIsProcessTrusted() {
       openSetup()
     } else if !(await daemonManager.startIfNeeded(settings: settings)) {
       openDiagnostics()
@@ -182,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   @objc private func openDiagnostics() {
     guard !quitting else { return }
-    diagnostics.show(daemon: daemonManager, client: client, restart: { [weak self] in
+    diagnostics.show(settings: settings, daemon: daemonManager, client: client, restart: { [weak self] in
       await self?.restartEngine()
     })
   }
