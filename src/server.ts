@@ -6,7 +6,7 @@ import type { ButlerConfig } from "./config.js";
 import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace } from "./runtime/service.js";
 import { publicToolSpecs } from "./tools/registry.js";
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 const BODY_LIMIT = 1024 * 1024;
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {

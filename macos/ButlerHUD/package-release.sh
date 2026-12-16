@@ -44,7 +44,7 @@ codesign --force --sign "$IDENTITY" "$RUNTIME/macos/ButlerAX/butler-ax"
 codesign --force --deep --sign "$IDENTITY" "$APP"
 
 ln -s /Applications "$STAGE/image/Applications"
-DMG="$RELEASE/Butler-0.1.2-macos.dmg"
+DMG="$RELEASE/Butler-0.1.3-macos.dmg"
 hdiutil create -volname Butler -srcfolder "$STAGE/image" -ov -format UDZO "$DMG"
 
 OUTPUT_APP="$RELEASE/Butler.app"
