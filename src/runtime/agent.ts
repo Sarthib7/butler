@@ -34,6 +34,7 @@ export interface AgentRunnerOptions {
   actionRunner: ActionRunner;
   taskId: string;
   maxSteps?: number;
+  auto?: boolean;
   maxTokens?: number;
   temperature?: number;
   onAction?: (action: ActionExecution) => void;
@@ -49,6 +50,10 @@ export class AgentRunner {
     const { actionRunner, provider } = this.options;
     this.actions = [];
     actionRunner.record({ type: "task_start", task: taskNumber, text: prompt });
+    if (this.options.auto) {
+      actionRunner.record({ type: "auto_mode", on: true, scope: { type: "task" } });
+      actionRunner.record({ type: "auto_confirm", via: "key" });
+    }
     const messages: ChatMessage[] = [
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: prompt },

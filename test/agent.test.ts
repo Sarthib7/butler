@@ -46,3 +46,46 @@ test("agent loop executes provider tool calls through the kernel and writes a re
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("AgentRunner auto mode releases untainted T2 without approval while keeping T3 gated", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-agent-auto-"));
+  try {
+    let asked = 0;
+    const broker = new ApprovalBroker(async (req) => {
+      asked += 1;
+      assert.equal(req.tier, "T3");
+      return { approved: false, via: "api" };
+    });
+    const runner = new ActionRunner({ workspace: root, broker });
+    let turn = 0;
+    const provider: ChatProvider = {
+      kind: "openai-compatible",
+      async chat() {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            content: "",
+            toolCalls: [{ id: "c1", name: "bash__run", args: { command: "echo auto-t2-ok" } }],
+          };
+        }
+        if (turn === 2) {
+          return {
+            content: "",
+            toolCalls: [{ id: "c2", name: "bash__run", args: { command: "rm -f nonexistent.tmp" } }],
+          };
+        }
+        return { content: "Done.", toolCalls: [] };
+      },
+    };
+    const agent = new AgentRunner({ provider, model: "test", actionRunner: runner, taskId: "auto-test", auto: true });
+    const result = await agent.run("run echo then rm");
+    await runner.context.close();
+    assert.equal(result.status, "completed");
+    assert.equal(result.actions[0]?.status, "executed");
+    assert.equal(result.actions[1]?.tier, "T3");
+    assert.equal(result.actions[1]?.status, "declined");
+    assert.equal(asked, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
