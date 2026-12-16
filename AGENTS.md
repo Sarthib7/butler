@@ -27,3 +27,5 @@
 - Browser profiles are per-task. Do not share one mutable browser profile across concurrent tasks.
 - Stop must record a kernel `stop` event and propagate to provider calls, shell processes, desktop helper processes, and browser connections.
 - Butler keeps all transcripts locally. Do not add automatic deletion without an explicit user decision.
+- Never commit `macos/vm-images/`, `macos/ButlerVM/.build/`, VM disks, seed ISOs, or generated SSH keys.
+- Future `vm.*` tools need the same kernel tier, input validation, readback string, tests, and registry entry as every other tool.
