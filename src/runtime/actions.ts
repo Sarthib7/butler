@@ -5,8 +5,8 @@ import { capText, type JsonObject } from "../core/canonical.js";
 import { effectiveTier, proposalDigest, type Effect, type Proposal, type Stamped, type Tier } from "../core/kernel.js";
 import { argsAreTainted, refusalForArgs } from "../core/policy.js";
 import { appendTranscriptEntry, startTranscriptFile, TranscriptRecorder } from "../core/transcript.js";
-import { createToolContext, toolsByName, validateToolArgs, type RuntimeToolContext } from "../tools/registry.js";
-import type { ToolResult } from "../tools/types.js";
+import { createToolContext, providerToolName, toolsByName, validateToolArgs, type RuntimeToolContext } from "../tools/registry.js";
+import type { ToolDefinition, ToolResult } from "../tools/types.js";
 import { ApprovalBroker } from "./approvals.js";
 
 export interface ActionExecution {
@@ -28,6 +28,7 @@ export interface ActionRunnerOptions {
   browserProfileDir?: string;
   signal?: AbortSignal;
   taskId?: string;
+  extraTools?: ToolDefinition[];
 }
 
 const desktopQueue = { tail: Promise.resolve() as Promise<void> };
@@ -48,13 +49,23 @@ export class ActionRunner {
   private readonly untrustedTexts: string[] = [];
   private readonly actionScope: string;
   private readonly browserQueue = { tail: Promise.resolve() as Promise<void> };
+  private readonly tools = new Map(toolsByName);
+  private readonly stopController = new AbortController();
   private stopped = false;
 
   constructor(readonly options: ActionRunnerOptions) {
+    const wireNames = new Set([...this.tools.keys()].map(providerToolName));
+    for (const tool of options.extraTools ?? []) {
+      const wireName = providerToolName(tool.name);
+      if (this.tools.has(tool.name) || wireNames.has(wireName)) throw new Error(`tool name collision: ${tool.name}`);
+      this.tools.set(tool.name, tool);
+      wireNames.add(wireName);
+    }
     this.actionScope = options.taskId ?? randomUUID();
+    const signal = options.signal ? AbortSignal.any([options.signal, this.stopController.signal]) : this.stopController.signal;
     this.context = createToolContext(options.workspace, {
       ...(options.headlessBrowser !== undefined ? { headlessBrowser: options.headlessBrowser } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal,
       ...(options.browserProfileDir ? { browserProfileDir: options.browserProfileDir } : {}),
     });
     if (options.transcriptPath) {
@@ -78,7 +89,7 @@ export class ActionRunner {
   }
 
   private async executeEffect(effect: Extract<Effect, { type: "execute" }>): Promise<{ result?: ToolResult; ok: boolean; output: string }> {
-    const tool = toolsByName.get(effect.tool);
+    const tool = this.tools.get(effect.tool);
     if (!tool) return { ok: false, output: `unknown tool: ${effect.tool}` };
     try {
       const result = await tool.execute(effect.args, this.context);
@@ -100,7 +111,7 @@ export class ActionRunner {
     if (this.stopped || this.options.signal?.aborted) throw new Error("task stopped");
     const actionId = this.actionId;
     this.actionId += 1;
-    const tool = toolsByName.get(toolName);
+    const tool = this.tools.get(toolName);
     if (!tool) throw new Error(`unknown tool: ${toolName}`);
     validateToolArgs(tool, args);
 
@@ -198,6 +209,7 @@ export class ActionRunner {
     if (this.stopped) return;
     this.stopped = true;
     this.record({ type: "stop" });
+    this.stopController.abort();
     await this.context.browser.close().catch(() => {});
   }
 
