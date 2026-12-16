@@ -1,51 +1,144 @@
+<div align="center">
+
 # Butler
 
-Butler is a local macOS menu bar app and computer-use control plane. Speak or type a task, and Butler operates your desktop apps, browser, files, shell, and local MCP tools through one deterministic approval kernel.
+**A local macOS menu bar app and approval-gated control plane for computer-use agents.**
 
-Every action passes through a pure kernel function before any tool code runs. Your API keys stay in macOS Keychain, transcripts stay on disk, and `Esc` stops any task immediately.
+Speak or type a task. Butler operates your macOS apps, browser, workspace files, shell, and local MCP tools through one deterministic safety kernel.
+
+[![Release v0.1.0](https://img.shields.io/badge/release-v0.1.0-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.0)
+[![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-a78bfa?style=flat-square)](#download-for-macos)
+[![Node 24+](https://img.shields.io/badge/node-24%2B%20(bundled)-34d399?style=flat-square)](#build-and-package-from-source)
+[![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-60a5fa?style=flat-square)](#architecture)
+[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-94a3b8?style=flat-square)](LICENSE)
+
+[Download](#download-for-macos) · [Screenshots](#screenshots) · [Demos](#demos) · [Architecture](#architecture) · [Safety Model](#safety-model) · [CLI & API](#cli-and-http-control-plane)
+
+</div>
+
+---
+
+<p align="center">
+  <img src="docs/assets/hud-states.png" alt="Butler Voice HUD in listening, executing, and T3 digest-bound approval states" width="760" />
+</p>
 
 ## Download for macOS
 
-Requirements: Apple Silicon Mac (`arm64`), macOS 14.0 (Sonoma) or later.
+`Butler.app` is self-contained. It bundles its own Node.js 24 runtime and the native `butler-ax` Swift Accessibility helper, so you do not need to install Node or Homebrew dependencies.
 
-1. Download `Butler-0.1.0-macos.dmg` from [GitHub Releases](https://github.com/Sarthib7/butler/releases/latest).
+| Artifact | Platform | Size | Checksum |
+|---|---|---:|---|
+| [`Butler-0.1.0-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.0/Butler-0.1.0-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 44.8 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.0/SHA256SUMS.txt) |
+
+### Install in 60 seconds
+
+1. Download [`Butler-0.1.0-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
 2. Open the disk image and drag `Butler.app` into `Applications`.
-3. Launch Butler. Because v0.1.0 uses an ad-hoc signature (not notarized with Apple), macOS may warn on first launch. Right-click `Butler.app` and select Open, or run:
+3. Launch Butler. Because v0.1.0 uses an ad-hoc signature (not Apple-notarized), macOS may warn on first open. Right-click `Butler.app` and select Open, or run:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Butler.app
 ```
 
 4. Complete the Setup window:
-   - Choose a provider: OpenAI, Anthropic, DeepSeek, Ollama, or Custom (any OpenAI-compatible endpoint such as OpenRouter, LM Studio, or Lemonade).
-   - Enter your API key if required. Butler saves it in macOS Keychain and never writes raw keys to config files or logs.
+   - Pick OpenAI, Anthropic, or Custom (DeepSeek, OpenRouter, Ollama, LM Studio, Lemonade, or any OpenAI-compatible `/v1` endpoint).
+   - Paste your API key if the endpoint needs one. Butler stores keys in macOS Keychain and never writes raw keys to config files or logs.
    - Grant Accessibility, Microphone, and Speech Recognition permissions when prompted.
 
-`Butler.app` bundles its own Node.js 24 runtime and the native `butler-ax` Swift Accessibility helper. No separate runtime install is needed.
+Verify your download checksum (optional):
 
-## Using the macOS app
+```bash
+shasum -a 256 Butler-0.1.0-macos.dmg
+# Expected: 52290c817da620cf7685c51322e72dd989efed08d41d5468cdc0119a6bac5afd
+```
 
-Butler runs in your menu bar:
+## Screenshots
 
-- Voice trigger: Tap `Fn` (or `Fn + Command` / `Fn + Control`) anywhere on macOS to start or stop talking. Butler uses on-device Apple Speech recognition and speaks replies aloud with barge-in support.
-- Type a task: Open the menu bar icon and select `Type a task…` (`⌘K`).
-- Live overlay: A GPU-animated screen-edge aura and 120Hz cursor reticle show what Butler is doing while it works.
-- Take over / Stop: Press `Esc`, tap `Fn`, or click `Take over` at any time to stop the active task, cancel pending approvals, and abort running helpers.
-- Setup & Diagnostics: Open `Setup & API Key…` (`⌘,`) to switch providers or models, and `Diagnostics & Logs…` (`⌘D`) to inspect secret-scrubbed HUD and daemon logs.
+<table>
+  <tr>
+    <td width="46%" valign="top">
+      <img src="docs/assets/setup-window.png" alt="Butler dark glass Setup window with OpenAI, Anthropic, and Custom provider tabs and macOS permission status" />
+      <p align="center"><sub><strong>Setup & Keychain</strong>: Choose OpenAI, Anthropic, or any Custom endpoint and verify macOS permissions in one screen.</sub></p>
+    </td>
+    <td width="54%" valign="top">
+      <img src="docs/assets/diagnostics-window.png" alt="Butler Diagnostics window showing engine status, permissions, provider, runtime, and live daemon logs" />
+      <p align="center"><sub><strong>Diagnostics & Live Logs</strong>: Inspect engine health, secret-scrubbed daemon and HUD logs, and recent tasks or copy a debug report.</sub></p>
+    </td>
+  </tr>
+</table>
 
-## Low-latency design
+## Demos
 
-Butler minimizes end-to-end step latency without weakening safety checks:
+### Demo 1: Zero-model instant voice commands
 
-- Zero-model instant commands: Direct commands such as `open <app>`, `close window`, `new tab`, `next tab`, `previous tab`, `scroll up/down/left/right`, and `press enter/escape/tab` bypass the LLM provider (0 tokens, 0 network round-trips) and still pass through the kernel.
-- Bounded Accessibility reads: `butler-ax` enforces a 300ms traversal deadline (`desktop.ui_tree`) with per-call messaging timeouts so slow windows cannot stall a task.
-- Native GPU HUD and cursor tracking: Edge aura, reticle pulse, and rotation run on Core Animation, cursor tracking runs at 120Hz, and pointer moves use 120ms smooth ease-in-out motion.
-- Compact MCP tool routing: Local stdio MCP servers have descriptions capped and only top-matching tools are sent to the model per task.
-- Exact telemetry: Every task records exact token usage and per-step provider and tool durations.
+Tap `Fn` anywhere on macOS and speak a direct command:
+
+```text
+You (voice):    "Open Brave"
+Butler HUD:     instant match -> kernel allow (T1) -> desktop.open_app("Brave")
+Telemetry:      0 provider calls · 0 tokens · immediate execution
+```
+
+Supported instant commands include `open <app>`, `close window`, `new tab`, `new window`, `next tab`, `previous tab`, `scroll up/down/left/right`, and `press enter/escape/tab`. Every instant command still passes through the kernel approval gate.
+
+### Demo 2: Multi-step desktop and browser task
+
+Tap `Fn` or press `⌘K` from the menu bar (`Type a task…`):
+
+```text
+You:            "Open example.com in Butler's browser and summarize the page"
+Step 1 (T2):    browser.navigate("https://example.com")  -> kernel gate (auto or approve)
+Step 2 (T0):    browser.snapshot()                       -> returns @ref elements (untrusted taint)
+Step 3:         Butler speaks the summary aloud (barge-in stops speech as soon as you talk)
+```
+
+While Butler runs, a GPU-animated screen-edge aura and 120Hz cursor reticle track each action. Press `Esc`, tap `Fn`, or click `Take over` at any point to stop the task immediately.
+
+### Demo 3: T3 digest-bound approval and offline replay
+
+Destructive shell commands, credential paths, and money-moving clicks (`Pay now`, `Delete`, `rm`) always pause at T3:
+
+```bash
+$ node dist/cli.js run "remove the old build cache folder"
+[T3 approval required] bash.run: rm -rf ./build-cache
+Digest: 9f4c2a1e84b7...
+Type the first 8 characters of the digest to approve (or press Enter to deny): 9f4c2a1e
+```
+
+Every task writes a hash-chained JSONL transcript under `.butler/transcripts/`. Replay and verify any transcript offline:
+
+```bash
+$ node dist/cli.js replay .butler/transcripts/<task-id>.jsonl
+```
+
+If any line was edited, dropped, or reordered, replay fails closed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Input["Voice (Fn) · Menu Bar (⌘K) · CLI · HTTP API"] --> Router{"Instant Matcher\n(0 tokens)"}
+  Router -- "Direct command" --> Kernel
+  Router -- "Complex task" --> LLM["Model Provider\n(OpenAI · Anthropic · Custom)"]
+  LLM --> Kernel["Pure Approval Kernel\nstep(state, event)"]
+  Kernel -- "T0 / T1" --> Exec["Tool Execution"]
+  Kernel -- "T2 / T3" --> Gate["Digest-Bound Approval\n(HUD · CLI · REST)"]
+  Gate -- "Approved" --> Exec
+  Exec --> Drivers["macOS butler-ax · Chromium CDP · Files/Shell · stdio MCP"]
+  Kernel --> Log["Hash-Chained JSONL Transcript\n(.butler/transcripts/)"]
+```
+
+### Low-latency design
+
+- Zero-model instant commands skip the LLM provider for common app, tab, window, scroll, and key actions while keeping kernel enforcement.
+- `butler-ax` caps macOS Accessibility traversal (`desktop.ui_tree`) at a 300ms deadline with per-call messaging timeouts so slow windows cannot stall a task.
+- HUD edge aura, reticle pulse, and rotation run on Core Animation, cursor tracking runs at 120Hz, and pointer warps use 120ms ease-in-out motion.
+- Local stdio MCP servers have tool descriptions capped and only top-matching tools are advertised to the model per task.
+- Every task records exact token usage and per-step provider and tool durations.
 
 ## Safety model
 
-Every action passes through one pure kernel function:
+Every action passes through one pure kernel function (`src/core/kernel.ts`):
 
 ```text
 step(state, event) -> { state, effects }
@@ -58,18 +151,17 @@ No tool code runs unless the kernel emits `execute`.
 | T0 | Read-only | Runs silently |
 | T1 | Reversible | Runs and is announced |
 | T2 | Hard to reverse or network-active | Waits for approval unless Auto-T2 mode is active |
-| T3 | Money, credentials, or irreversible | Always waits for explicit confirmation |
+| T3 | Money, credentials, or irreversible | Always waits for 8-character digest confirmation |
 | Refused | Never allowed | Never runs |
 
-Key guarantees:
+Core rules:
 
-- Digest-bound approvals: Every approval binds to the SHA-256 digest of the proposal ID, task scope, exact tool, arguments, tier, and target.
-- Server-assigned channels: T2 actions accept API or voice approval. T3 actions reject API approval and require typing the first 8 characters of the action digest.
-- Target-aware browser and UI risk: Risk is computed from the resolved target role and label (for example, `Pay now` is T3 and `Save` is T2). Snapshot refs (`@e1`, browser refs) expire on navigation or mutation and fail closed.
-- Taint tracking: Text read from pages, files, shell output, or apps is marked untrusted. Reusing it in later tool arguments raises the action tier and prevents Auto-T2 execution of untrusted shell commands.
-- Secret and credential refusal: Payment card numbers (Luhn-checked), passwords, API keys, tokens, and credential autocomplete fields are refused in tool arguments.
-- Protected runtime state: Deletion commands and credential paths (`.ssh`, `.aws`, keychains, browser stores) are always T3. `fs.write` refuses `.butler` paths outright.
-- Hash-chained transcripts: Every task writes a local JSONL transcript under `.butler/transcripts/`. Run `node dist/cli.js replay <file>` to verify the hash chain and replay the kernel offline.
+- Digest-bound approvals: Approvals bind to the SHA-256 digest of the proposal ID, task scope, exact tool, arguments, tier, and target.
+- Server-assigned channels: T2 accepts API or voice approval. T3 rejects API approval and requires typing the first 8 characters of the action digest.
+- Target-aware risk and snapshot refs: Browser and UI risk come from the resolved role and label (`Pay now` is T3; `Save` is T2). Snapshot refs expire on navigation or mutation and fail closed.
+- Taint tracking: Output from pages, files, shell commands, and apps is marked untrusted. Reusing untrusted text raises the action tier and blocks Auto-T2 shell execution.
+- Secret and card refusal: Luhn-valid payment cards, API keys, tokens, passwords, and credential autocomplete fields are refused in tool arguments.
+- Browser isolation and Spaces: Tasks default to isolated Chromium profiles under `.butler/browser-profiles/`. Opt-in Browser Spaces allow persistent logged-in profiles protected by live-process lockfiles. Request interception blocks unspecified, link-local, and multicast addresses across redirects and subresources with QUIC disabled.
 
 ## Built-in tools
 
@@ -80,37 +172,29 @@ Key guarantees:
 | Workspace & shell | `fs.read`, `fs.list`, `fs.write`, `bash.run` | T0-T3 |
 | Extensions | Local stdio MCP servers (kernel-gated, digest-bound) | Configured (T0-T3) |
 
-Model-facing tool schemas replace each dot with two `_` characters (for example, `browser.snapshot` becomes `browser__snapshot`).
-
-## Browser isolation and Spaces
-
-- By default, each task runs in a dedicated Chromium-family profile under `.butler/browser-profiles/` so it never touches your everyday logged-in profile.
-- Opt-in Browser Spaces allow a persistent logged-in profile per named Space, protected by live-process lockfiles so two tasks cannot share one mutable profile at the same time.
-- Request interception blocks unspecified, link-local, and multicast addresses across redirects and subresources, with QUIC disabled and per-request DNS checks.
-- DevTools websocket URLs are read from browser stderr rather than workspace files.
+Model-facing schemas replace each dot with two `_` characters (for example, `browser.snapshot` becomes `browser__snapshot`).
 
 ## CLI and HTTP control plane
 
-You can also run Butler directly from the terminal without the macOS app.
+You can run Butler headlessly from the terminal without the macOS app.
 
-Requirements: Node.js 24 or newer, macOS (or Windows for the UIA desktop backend), and Brave, Chrome, Edge, or Chromium for browser tools.
+Requirements: Node.js 24+, macOS (or Windows for the UIA desktop backend), and Brave, Chrome, Edge, or Chromium for browser tools.
 
 ```bash
 npm install
 npm run build
 node dist/cli.js doctor
-```
 
-Start the local loopback server (`127.0.0.1:4777`):
-
-```bash
-export OPENAI_API_KEY="your-key" # or DEEPSEEK_API_KEY / ANTHROPIC_API_KEY
+export OPENAI_API_KEY="your-key" # or ANTHROPIC_API_KEY / DEEPSEEK_API_KEY
 node dist/cli.js serve
 ```
 
-The command prints a dashboard URL with the bearer token in the URL fragment (`#token=...`). Query-string tokens are not accepted.
+The server binds to `127.0.0.1:4777` and prints a dashboard URL with the token in the URL fragment (`#token=...`). Query-string tokens are not accepted.
 
-Run a single task, list tools, or verify a transcript:
+<details>
+<summary>CLI commands, config file, and HTTP API reference</summary>
+
+### CLI commands
 
 ```bash
 node dist/cli.js run "create a file called hello.txt containing hello from Butler"
@@ -120,7 +204,7 @@ node dist/cli.js replay .butler/transcripts/<file>.jsonl
 
 ### Configuration (`butler.config.json`)
 
-Copy `butler.config.example.json` to `butler.config.json`:
+Copy `butler.config.example.json` to `butler.config.json`. Always use `apiKeyEnv` (the environment variable name), never a raw API key:
 
 ```json
 {
@@ -133,62 +217,55 @@ Copy `butler.config.example.json` to `butler.config.json`:
 }
 ```
 
-`apiKeyEnv` names an environment variable. Never put raw API keys in `butler.config.json`, task requests, or transcripts.
-
-### HTTP API
+### HTTP endpoints
 
 All routes except `/health` require `Authorization: Bearer $BUTLER_TOKEN`:
 
 - `GET /v1/tools` - List registered tool schemas and risk tiers
 - `POST /v1/tasks` - Start a task (`{"prompt":"...","maxSteps":8}`)
-- `GET /v1/tasks` - List tasks and telemetry
+- `GET /v1/tasks` - List tasks and step telemetry
 - `POST /v1/tasks/<id>/stop` - Stop a task and cancel pending approvals
 - `GET /v1/approvals` - List pending approvals
 - `POST /v1/approvals/<digest>` - Approve or deny (`{"approve":true}` for T2; add `"confirmation":"<first-8-of-digest>"` for T3)
 - `POST /v1/tools/call` - Invoke one tool directly through the kernel
 - `GET /v1/transcripts/<id>` - Read a task transcript
 
+</details>
+
 ## Build and package from source
 
-Run the test suite:
-
 ```bash
+# Build and run unit tests
 npm run build
 npm test
-```
 
-Run real headless browser integration tests:
-
-```bash
+# Run real headless browser integration tests
 BUTLER_BROWSER_TEST=1 npm test
-```
 
-Build the installable macOS `.app` and `.dmg` (`dist-release/Butler-0.1.0-macos.dmg`):
-
-```bash
+# Build and package Butler.app + Butler-0.1.0-macos.dmg into dist-release/
 ./macos/ButlerHUD/package-release.sh
 ```
 
 `package-release.sh` compiles TypeScript, compiles `macos/ButlerAX/butler-ax.swift`, builds `ButlerHUD` in release mode, bundles a standalone Node.js 24 binary, signs the bundle (ad-hoc by default, or set `CODESIGN_IDENTITY`), and writes `dist-release/Butler.app` and `dist-release/Butler-0.1.0-macos.dmg`.
 
-## Architecture and docs
+## Repository layout
 
 - `src/core/` - Pure approval kernel, canonical hashing, policy rules, transcript replay, workspace containment
 - `src/runtime/` - Action runner, agent loop, instant command matcher, approval manager, task service
 - `src/tools/` - Browser CDP controller, desktop drivers (macOS `butler-ax`, Windows UIA), files, shell, stdio MCP bridge
 - `src/deciders/` - Pluggable System-1 decider interface (local heuristic and optional TypeSafe Jev adapter)
-- `macos/ButlerHUD/` - SwiftUI menu bar app, onboarding, Keychain storage, diagnostics, voice HUD, GPU overlay
+- `macos/ButlerHUD/` - SwiftUI menu bar app, dark glass Setup and Diagnostics, Keychain storage, voice HUD, GPU overlay
 - `macos/ButlerAX/` - Native Swift macOS Accessibility helper (`@e1` refs, menus, native mouse, shortcuts)
 - `windows/butler-uia.ps1` - Windows UI Automation and `SendInput` backend
 - `docs/adr/` - Architecture decision records
 
 ## Current limits
 
-- `Butler-0.1.0-macos.dmg` is built for Apple Silicon (`arm64`) and is ad-hoc signed rather than Apple-notarized.
+- `Butler-0.1.0-macos.dmg` targets Apple Silicon (`arm64`) and is ad-hoc signed rather than Apple-notarized.
 - Workspace containment is a policy layer, not an OS sandbox.
 - Shell classification is conservative and taint detection is heuristic.
 - Browser network checks do not intercept WebSocket traffic and cannot prevent all DNS rebinding races.
-- Authenticated SSE `/v1/events` streaming is still in progress on a separate branch.
+- Authenticated SSE `/v1/events` streaming is in progress on a separate branch.
 
 ## License
 
