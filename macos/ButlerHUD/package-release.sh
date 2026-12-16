@@ -4,7 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 RELEASE="$REPO/dist-release"
-IDENTITY="${CODESIGN_IDENTITY:--}"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  IDENTITY="$CODESIGN_IDENTITY"
+else
+  IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ { print $2; exit }')"
+  IDENTITY="${IDENTITY:--}"
+fi
+echo "Signing with identity: $IDENTITY"
 NODE="${NODE_BINARY:-$(command -v node)}"
 NODE_VERSION="$("$NODE" -p 'process.versions.node')"
 if [[ ! "$NODE_VERSION" =~ ^[0-9]+\. || "${NODE_VERSION%%.*}" -lt 24 ]]; then
@@ -44,7 +50,7 @@ codesign --force --sign "$IDENTITY" "$RUNTIME/macos/ButlerAX/butler-ax"
 codesign --force --deep --sign "$IDENTITY" "$APP"
 
 ln -s /Applications "$STAGE/image/Applications"
-DMG="$RELEASE/Butler-0.1.4-macos.dmg"
+DMG="$RELEASE/Butler-0.1.5-macos.dmg"
 hdiutil create -volname Butler -srcfolder "$STAGE/image" -ov -format UDZO "$DMG"
 
 OUTPUT_APP="$RELEASE/Butler.app"
