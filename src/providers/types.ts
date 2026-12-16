@@ -26,9 +26,16 @@ export interface ChatRequest {
   signal?: AbortSignal;
 }
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 export interface AssistantResponse {
   content: string;
   toolCalls: ProviderToolCall[];
+  usage?: TokenUsage;
 }
 
 export interface ChatProvider {

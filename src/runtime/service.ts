@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import type { JsonObject } from "../core/canonical.js";
 import type { ButlerConfig } from "../config.js";
@@ -6,7 +7,7 @@ import { assertWorkspace } from "../core/workspace.js";
 import { createProvider } from "../providers/index.js";
 import type { ProviderConfig } from "../providers/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
-import { AgentRunner, type AgentRunResult } from "./agent.js";
+import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
@@ -22,6 +23,8 @@ export interface TaskRecord {
   error?: string;
   transcriptPath?: string;
   actions: ActionExecution[];
+  telemetry?: TaskTelemetry;
+  browserSpace?: string;
 }
 
 interface RunningTask {
@@ -43,9 +46,22 @@ export interface StartTaskOptions {
   provider?: Partial<ProviderConfig>;
   maxSteps?: number;
   auto?: boolean;
+  browserSpace?: string;
+}
+
+export class InvalidBrowserSpaceError extends TypeError {}
+export class BrowserSpaceInUseError extends Error {}
+
+export function parseBrowserSpace(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(value)) {
+    throw new InvalidBrowserSpaceError("browserSpace must be 1-32 lowercase letters, digits, hyphens, or underscores");
+  }
+  return value;
 }
 
 export class ButlerService {
+  private static readonly activeSpaces = new Set<string>();
   readonly broker = new ApprovalBroker();
   private readonly tasks = new Map<string, RunningTask>();
   private directRunner: ActionRunner | undefined;
@@ -71,6 +87,17 @@ export class ButlerService {
 
   startTask(options: StartTaskOptions): TaskRecord {
     if (!options.prompt.trim()) throw new Error("prompt must be non-empty");
+    const space = parseBrowserSpace(options.browserSpace);
+    let spacePath: string | undefined;
+    if (space) {
+      spacePath = this.config.workspace;
+      for (const segment of [".butler", "browser-spaces", space]) {
+        spacePath = path.join(spacePath, segment);
+        const entry = lstatSync(spacePath, { throwIfNoEntry: false });
+        if (entry && !entry.isDirectory()) throw new InvalidBrowserSpaceError("browser space path must contain only directories");
+      }
+      if (ButlerService.activeSpaces.has(spacePath)) throw new BrowserSpaceInUseError(`browser space "${space}" is already in use`);
+    }
     if (this.tasks.size >= 200) {
       const finished = [...this.tasks.values()].filter((task) => task.record.endedAt).sort((a, b) => (a.record.endedAt ?? 0) - (b.record.endedAt ?? 0));
       for (const task of finished.slice(0, 50)) this.tasks.delete(task.record.id);
@@ -78,30 +105,32 @@ export class ButlerService {
     }
     const id = randomUUID();
     const abort = new AbortController();
-    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [] };
-    this.tasks.set(id, { record, abort });
-    void this.runTask(id, options).catch(() => {
+    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}) };
+    const running = { record, abort };
+    if (spacePath) ButlerService.activeSpaces.add(spacePath);
+    this.tasks.set(id, running);
+    void this.runTask(running, options, spacePath).catch(() => {
       // runTask records errors on the task record.
     });
     return record;
   }
 
-  private async runTask(id: string, options: StartTaskOptions): Promise<void> {
-    const running = this.tasks.get(id);
-    if (!running) return;
+  private async runTask(running: RunningTask, options: StartTaskOptions, spacePath?: string): Promise<void> {
     const { record, abort } = running;
+    const { id } = record;
     record.status = "running";
     record.startedAt = Date.now();
     const transcriptPath = this.transcriptPath(id);
     record.transcriptPath = transcriptPath;
     let actionRunner: ActionRunner | undefined;
+    let status: "completed" | "failed" | "max_steps" = "failed";
     try {
       actionRunner = new ActionRunner({
         workspace: this.config.workspace,
         broker: this.broker,
         transcriptPath,
         headlessBrowser: this.config.browser.headless,
-        browserProfileDir: path.join(this.config.workspace, ".butler", "browser-profiles", id),
+        browserProfileDir: spacePath ?? path.join(this.config.workspace, ".butler", "browser-profiles", id),
         signal: abort.signal,
         taskId: id,
       });
@@ -122,16 +151,17 @@ export class ButlerService {
         ...(providerConfig.temperature !== undefined ? { temperature: providerConfig.temperature } : {}),
         onAction: (action) => record.actions.push(action),
       });
-      const result: AgentRunResult = await agent.run(options.prompt);
-      if (abort.signal.aborted) record.status = "stopped";
-      else record.status = result.status;
+      const result = await agent.run(options.prompt);
+      status = result.status;
       record.finalText = result.finalText;
+      record.telemetry = result.telemetry;
     } catch (error) {
-      record.status = abort.signal.aborted ? "stopped" : "failed";
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
-      record.endedAt = Date.now();
       await actionRunner?.close().catch(() => {});
+      if (spacePath) ButlerService.activeSpaces.delete(spacePath);
+      record.status = abort.signal.aborted ? "stopped" : status;
+      record.endedAt = Date.now();
     }
   }
 

@@ -241,6 +241,18 @@ export interface LaunchResult {
   executable: string;
 }
 
+async function stopBrowser(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const force = setTimeout(() => child.kill("SIGKILL"), 1_000);
+  try {
+    child.kill();
+    await exited;
+  } finally {
+    clearTimeout(force);
+  }
+}
+
 export async function launchOrAttachBrowser(profileDir: string, headless = false): Promise<LaunchResult> {
   mkdirSync(profileDir, { recursive: true });
   const existing = attachExisting(profileDir);
@@ -263,10 +275,7 @@ export async function launchOrAttachBrowser(profileDir: string, headless = false
   child.on("error", () => {});
   const wsUrl = await new Promise<string>((resolve, reject) => {
     let stderr = "";
-    const deadline = setTimeout(() => {
-      child.kill();
-      reject(new Error(`browser did not expose DevTools within 10 seconds: ${executable}`));
-    }, 10_000);
+    const deadline = setTimeout(() => reject(new Error(`browser did not expose DevTools within 10 seconds: ${executable}`)), 10_000);
     child.stderr.on("data", (chunk: Buffer) => {
       stderr = `${stderr}${chunk.toString("utf8")}`.slice(-65_536);
       const match = stderr.match(/^DevTools listening on (ws:\/\/\S+)$/m);
@@ -275,7 +284,6 @@ export async function launchOrAttachBrowser(profileDir: string, headless = false
       try {
         const parsed = new URL(match[1]);
         if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost" && parsed.hostname !== "[::1]") {
-          child.kill();
           reject(new Error("DevTools websocket is not loopback"));
           return;
         }
@@ -288,6 +296,13 @@ export async function launchOrAttachBrowser(profileDir: string, headless = false
       clearTimeout(deadline);
       reject(new Error(`browser exited before exposing DevTools: ${executable}`));
     });
+    child.once("error", (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+  }).catch(async (error: unknown) => {
+    await stopBrowser(child);
+    throw error;
   });
   if (typeof child.pid === "number") launchedBrowsers.set(profileDir, { pid: child.pid, wsUrl });
   child.once("exit", () => launchedBrowsers.delete(profileDir));
@@ -434,6 +449,7 @@ export class BrowserController implements BrowserToolHost {
   private child: ChildProcess | undefined;
   private snapshotRecord: SnapshotRecord | undefined;
   private launching: Promise<void> | undefined;
+  private closing: Promise<void> | undefined;
   private readonly blockedDocumentListeners = new Set<(url: string, frameId?: string) => void>();
 
   private readonly workspace: string;
@@ -446,9 +462,11 @@ export class BrowserController implements BrowserToolHost {
   }
 
   private async ensure(): Promise<void> {
+    if (this.closing) throw new Error("browser controller is closed");
     if (this.cdp && this.sessionId && !this.cdp.isClosed) return;
     if (this.cdp || this.sessionId) {
       await this.cdp?.close().catch(() => {});
+      if (this.closing) throw new Error("browser controller is closing");
       delete this.cdp;
       delete this.sessionId;
       this.snapshotRecord = undefined;
@@ -457,7 +475,9 @@ export class BrowserController implements BrowserToolHost {
     this.launching ??= (async () => {
       const profileDir = this.options.profileDir ?? path.join(this.workspace, ".butler", "browser-profile");
       const launched = await launchOrAttachBrowser(profileDir, this.options.headless ?? false);
+      if (launched.child) this.child = launched.child;
       const cdp = await CdpClient.connect(launched.wsUrl);
+      this.cdp = cdp;
       const created = asObject(await cdp.call("Target.createTarget", { url: "about:blank" }));
       const targetId = created.targetId;
       if (typeof targetId !== "string") throw new Error("Target.createTarget did not return targetId");
@@ -472,9 +492,7 @@ export class BrowserController implements BrowserToolHost {
         if (method === "Fetch.requestPaused") void this.handlePausedRequest(cdp, sessionId, params);
       });
       await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }] }, sessionId);
-      this.cdp = cdp;
       this.sessionId = sessionId;
-      if (launched.child) this.child = launched.child;
     })();
     try {
       await this.launching;
@@ -807,19 +825,19 @@ export class BrowserController implements BrowserToolHost {
     return { value: value as JsonValue };
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.closing ??= this.closeBrowser().finally(() => { this.closing = undefined; });
+  }
+
+  private async closeBrowser(): Promise<void> {
+    await this.launching?.catch(() => {});
     await this.releaseSnapshot().catch(() => {});
     await this.cdp?.close().catch(() => {});
     delete this.cdp;
     delete this.sessionId;
     this.snapshotRecord = undefined;
     this.launching = undefined;
-    if (this.child && this.child.exitCode === null) {
-      const child = this.child;
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-      child.kill();
-      await Promise.race([exited, delay(1_000)]);
-    }
+    if (this.child) await stopBrowser(this.child);
     this.child = undefined;
   }
 }

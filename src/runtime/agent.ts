@@ -1,5 +1,5 @@
 import { capText, type JsonObject } from "../core/canonical.js";
-import type { ChatMessage, ChatProvider, ProviderToolCall } from "../providers/types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ProviderToolCall } from "../providers/types.js";
 import { canonicalToolName, providerToolName, publicToolSpecs } from "../tools/registry.js";
 import type { ToolDefinition } from "../tools/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
@@ -22,6 +22,28 @@ Rules:
 
 When the task is complete, answer in 5 words or fewer.`;
 
+export interface StepTelemetry {
+  step: number;
+  inferenceMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  toolCalls: number;
+  instant?: boolean;
+}
+
+export interface TaskTelemetry {
+  totalDurationMs: number;
+  totalInferenceMs: number;
+  totalToolMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  providerCalls: number;
+  instantUsed: boolean;
+  steps: StepTelemetry[];
+}
+
 export interface AgentRunResult {
   taskId: string;
   status: "completed" | "failed" | "max_steps";
@@ -29,6 +51,7 @@ export interface AgentRunResult {
   steps: number;
   actions: ActionExecution[];
   transcriptPath?: string;
+  telemetry: TaskTelemetry;
 }
 
 export interface AgentRunnerOptions {
@@ -50,6 +73,8 @@ export class AgentRunner {
   constructor(private readonly options: AgentRunnerOptions) {}
 
   async run(prompt: string): Promise<AgentRunResult> {
+    const runStartedAt = performance.now();
+    const steps: StepTelemetry[] = [];
     const taskNumber = 1;
     const { actionRunner, provider } = this.options;
     this.actions = [];
@@ -77,66 +102,82 @@ export class AgentRunner {
       if (instant) {
         if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
         completedSteps = 1;
+        steps.push({ step: 1, inferenceMs: 0, toolCalls: 1, instant: true });
         const action = await actionRunner.executeToolCall(instant.tool, instant.args);
         this.actions.push(action);
         this.options.onAction?.(action);
         status = action.status === "executed" ? "completed" : "failed";
         finalText = action.status === "executed" ? instant.summary : action.output || "Action did not complete.";
-        return {
-          taskId: this.options.taskId,
-          status,
-          finalText,
-          steps: completedSteps,
-          actions: this.actions,
-          ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
-        };
-      }
-      for (let step = 1; step <= maxSteps; step += 1) {
-        if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
-        completedSteps = step;
-        const response = await provider.chat({
-          model: this.options.model,
-          messages,
-          tools,
-          ...(this.options.maxTokens !== undefined ? { maxTokens: this.options.maxTokens } : {}),
-          ...(this.options.temperature !== undefined ? { temperature: this.options.temperature } : {}),
-          ...(actionRunner.options.signal ? { signal: actionRunner.options.signal } : {}),
-        });
-        messages.push({ role: "assistant", content: response.content || null, toolCalls: response.toolCalls });
-        if (response.toolCalls.length === 0) {
-          finalText = response.content;
-          status = "completed";
-          break;
-        }
-        for (const call of response.toolCalls) {
+      } else {
+        for (let step = 1; step <= maxSteps; step += 1) {
           if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
-          const toolMessage = await this.executeProviderCall(call);
-          messages.push(toolMessage);
+          completedSteps = step;
+          const metrics: StepTelemetry = { step, inferenceMs: 0, toolCalls: 0 };
+          steps.push(metrics);
+          const inferenceStartedAt = performance.now();
+          let response: AssistantResponse;
+          try {
+            response = await provider.chat({
+              model: this.options.model,
+              messages,
+              tools,
+              ...(this.options.maxTokens !== undefined ? { maxTokens: this.options.maxTokens } : {}),
+              ...(this.options.temperature !== undefined ? { temperature: this.options.temperature } : {}),
+              ...(actionRunner.options.signal ? { signal: actionRunner.options.signal } : {}),
+            });
+          } finally {
+            metrics.inferenceMs = Math.round(performance.now() - inferenceStartedAt);
+          }
+          metrics.toolCalls = response.toolCalls.length;
+          if (response.usage) Object.assign(metrics, response.usage);
+          messages.push({ role: "assistant", content: response.content || null, toolCalls: response.toolCalls });
+          if (response.toolCalls.length === 0) {
+            finalText = response.content;
+            status = "completed";
+            break;
+          }
+          for (const call of response.toolCalls) {
+            if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
+            const toolMessage = await this.executeProviderCall(call);
+            messages.push(toolMessage);
+          }
         }
       }
       if (status === "max_steps") finalText = `stopped after ${maxSteps} steps`;
-      return {
-        taskId: this.options.taskId,
-        status,
-        finalText,
-        steps: completedSteps,
-        actions: this.actions,
-        ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
-      };
     } catch (error) {
       status = "failed";
       finalText = error instanceof Error ? error.message : String(error);
-      return {
-        taskId: this.options.taskId,
-        status,
-        finalText,
-        steps: completedSteps,
-        actions: this.actions,
-        ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
-      };
     } finally {
       actionRunner.record({ type: "task_end", task: taskNumber });
     }
+    const telemetry: TaskTelemetry = {
+      totalDurationMs: Math.round(performance.now() - runStartedAt),
+      totalInferenceMs: 0,
+      totalToolMs: this.actions.reduce((sum, action) => sum + (action.durationMs ?? 0), 0),
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      providerCalls: 0,
+      instantUsed: false,
+      steps,
+    };
+    for (const step of steps) {
+      telemetry.totalInferenceMs += step.inferenceMs;
+      telemetry.inputTokens += step.inputTokens ?? 0;
+      telemetry.outputTokens += step.outputTokens ?? 0;
+      telemetry.totalTokens += step.totalTokens ?? 0;
+      if (step.instant) telemetry.instantUsed = true;
+      else telemetry.providerCalls += 1;
+    }
+    return {
+      taskId: this.options.taskId,
+      status,
+      finalText,
+      steps: completedSteps,
+      actions: this.actions,
+      telemetry,
+      ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
+    };
   }
 
   private async executeProviderCall(call: ProviderToolCall): Promise<ChatMessage> {

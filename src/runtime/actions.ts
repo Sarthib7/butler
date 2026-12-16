@@ -18,6 +18,7 @@ export interface ActionExecution {
   output: string;
   result?: ToolResult;
   effects: Effect[];
+  durationMs?: number;
 }
 
 export interface ActionRunnerOptions {
@@ -101,10 +102,12 @@ export class ActionRunner {
   }
 
   /** Validate, gate, and execute one tool call. The kernel must emit execute before any tool runs. */
-  executeToolCall(toolName: string, args: JsonObject): Promise<ActionExecution> {
-    if (toolName.startsWith("browser.")) return enqueueOn(this.browserQueue, () => this.executeToolCallInner(toolName, args));
-    if (toolName.startsWith("desktop.")) return enqueueOn(desktopQueue, () => this.executeToolCallInner(toolName, args));
-    return this.executeToolCallInner(toolName, args);
+  async executeToolCall(toolName: string, args: JsonObject): Promise<ActionExecution> {
+    const startedAt = performance.now();
+    const execute = () => this.executeToolCallInner(toolName, args);
+    const result = await (toolName.startsWith("browser.") ? enqueueOn(this.browserQueue, execute)
+      : toolName.startsWith("desktop.") ? enqueueOn(desktopQueue, execute) : execute());
+    return { ...result, durationMs: Math.round(performance.now() - startedAt) };
   }
 
   private async executeToolCallInner(toolName: string, args: JsonObject): Promise<ActionExecution> {
