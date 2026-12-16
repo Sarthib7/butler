@@ -54,15 +54,15 @@ export function createToolContext(workspace: string, options: { headlessBrowser?
   };
 }
 
-export function publicToolSpecs(): Array<Pick<ToolDefinition, "name" | "description" | "tier" | "schema">> {
-  return toolDefinitions.map(({ name, description, tier, schema }) => ({ name, description, tier, schema }));
+export function publicToolSpecs(extraTools: readonly ToolDefinition[] = []): Array<Pick<ToolDefinition, "name" | "description" | "tier" | "schema">> {
+  return [...toolDefinitions, ...extraTools].map(({ name, description, tier, schema }) => ({ name, description, tier, schema }));
 }
 
 export function validateToolArgs(tool: ToolDefinition, args: JsonObject): void {
-  for (const key of Object.keys(args)) {
-    const properties = tool.schema.properties;
-    if (typeof properties === "object" && properties !== null && !(key in properties)) {
-      throw new TypeError(`${tool.name}: unknown argument ${key}`);
+  const { properties, additionalProperties } = tool.schema;
+  if ((additionalProperties === false || toolsByName.has(tool.name)) && typeof properties === "object" && properties !== null && !Array.isArray(properties)) {
+    for (const key of Object.keys(args)) {
+      if (!Object.hasOwn(properties, key)) throw new TypeError(`${tool.name}: unknown argument ${key}`);
     }
   }
   tool.validate(args);
@@ -72,8 +72,8 @@ export function providerToolName(name: string): string {
   return name.replaceAll(".", "__").replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
-export function canonicalToolName(wireName: string): string {
-  for (const tool of toolDefinitions) {
+export function canonicalToolName(wireName: string, extraTools: readonly ToolDefinition[] = []): string {
+  for (const tool of [...toolDefinitions, ...extraTools]) {
     if (providerToolName(tool.name) === wireName) return tool.name;
   }
   return wireName;
