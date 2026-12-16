@@ -110,8 +110,8 @@ final class ButlerClient: Sendable {
     (try? await request(path: "/health")) != nil
   }
 
-  func startTask(prompt: String, maxSteps: Int = 16) async throws -> ButlerTask {
-    let data = try await request(path: "/v1/tasks", method: "POST", body: ["prompt": prompt, "maxSteps": maxSteps])
+  func startTask(prompt: String, maxSteps: Int = 16, auto: Bool = true) async throws -> ButlerTask {
+    let data = try await request(path: "/v1/tasks", method: "POST", body: ["prompt": prompt, "maxSteps": maxSteps, "auto": auto])
     return try JSONDecoder().decode(TaskEnvelope.self, from: data).task
   }
 

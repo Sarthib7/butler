@@ -42,6 +42,7 @@ export interface StartTaskOptions {
   prompt: string;
   provider?: Partial<ProviderConfig>;
   maxSteps?: number;
+  auto?: boolean;
 }
 
 export class ButlerService {
@@ -116,6 +117,7 @@ export class ButlerService {
         actionRunner,
         taskId: id,
         maxSteps: options.maxSteps ?? this.config.policy.maxSteps,
+        ...(options.auto ? { auto: true } : {}),
         ...(providerConfig.maxTokens !== undefined ? { maxTokens: providerConfig.maxTokens } : {}),
         ...(providerConfig.temperature !== undefined ? { temperature: providerConfig.temperature } : {}),
         onAction: (action) => record.actions.push(action),

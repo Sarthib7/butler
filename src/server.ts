@@ -226,10 +226,15 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           sendError(res, 400, "invalid_request", "maxSteps must be a finite number");
           return;
         }
+        if (body.auto !== undefined && typeof body.auto !== "boolean") {
+          sendError(res, 400, "invalid_request", "auto must be a boolean");
+          return;
+        }
         const task = service.startTask({
           prompt: body.prompt,
           provider: providerPatch,
           ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
+          ...(body.auto === true ? { auto: true } : {}),
         });
         sendJson(res, 202, { task });
         return;
