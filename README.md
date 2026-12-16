@@ -19,8 +19,9 @@ Speak or type a task. Butler operates your macOS apps, browser, workspace files,
 ---
 
 <p align="center">
-  <img src="docs/assets/hud-states.png" alt="Butler Voice HUD in listening, executing, and T3 digest-bound approval states" width="760" />
+  <img src="docs/assets/butler-demo.gif" alt="Animated walkthrough of Butler on macOS: voice trigger, dual-ring cursor reticle clicking @e4 Releases, T3 digest-bound approval, and verified transcript completion" width="840" />
 </p>
+<p align="center"><sub>Voice trigger (<code>Fn</code>) -> kernel-gated <code>@e4</code> click with 120Hz cursor reticle -> T3 digest-bound approval -> hash-chained transcript verification.</sub></p>
 
 ## Download for macOS
 
@@ -53,6 +54,10 @@ shasum -a 256 Butler-0.1.0-macos.dmg
 ```
 
 ## Screenshots
+
+<p align="center">
+  <img src="docs/assets/hud-states.png" alt="Butler Voice HUD in listening, executing, and T3 digest-bound approval states" width="760" />
+</p>
 
 <table>
   <tr>
