@@ -25,6 +25,24 @@ async function osascriptJxa(lines: string[], args: string[], cwd: string, signal
   return result.stdout.trim();
 }
 
+function butlerAxBinary(): string | undefined {
+  const helperPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
+  return existsSync(helperPath) ? helperPath : undefined;
+}
+
+async function runButlerAx(args: string[], context: { workspace: string; signal?: AbortSignal }, timeoutMs = 10_000): Promise<string> {
+  const binary = butlerAxBinary();
+  if (!binary) throw new Error("butler-ax binary is not built");
+  const result = await runProcess([binary, ...args], {
+    cwd: context.workspace,
+    env: sanitizedEnv(),
+    timeoutMs,
+    ...(context.signal ? { signal: context.signal } : {}),
+  });
+  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "butler-ax failed");
+  return result.stdout.trim();
+}
+
 const MAX_MOUSE_COORDINATE = 100_000;
 const MAX_MOUSE_DURATION_MS = 5_000;
 const DEFAULT_MOUSE_DURATION_MS = 250;
@@ -90,7 +108,9 @@ function parseMouseAction(output: string): MouseActionData {
 
 async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: { workspace: string; signal?: AbortSignal }): Promise<MouseActionData> {
   requireMac();
-  const output = await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
+  const output = butlerAxBinary()
+    ? await runButlerAx([command, String(x), String(y), String(durationMs)], context)
+    : await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
   return parseMouseAction(output);
 }
 
@@ -162,48 +182,81 @@ export const desktopTypeTextTool: ToolDefinition = {
 };
 
 const KEY_CODES: Record<string, number> = {
-  enter: 36,
-  tab: 48,
-  escape: 53,
-  delete: 51,
-  left: 123,
-  right: 124,
-  down: 125,
-  up: 126,
+  a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9,
+  b: 11, q: 12, w: 13, e: 14, r: 15, y: 16, t: 17, "1": 18, "2": 19,
+  "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, o: 31,
+  u: 32, i: 34, p: 35, enter: 36, l: 37, j: 38, k: 40, n: 45, m: 46,
+  tab: 48, space: 49, delete: 51, escape: 53,
+  left: 123, right: 124, down: 125, up: 126,
 };
+
+const ALLOWED_MODIFIERS = new Set(["command", "control", "option", "shift"]);
+
+function parseModifiers(args: JsonObject): string[] {
+  if (args.modifiers === undefined) return [];
+  if (!Array.isArray(args.modifiers) || args.modifiers.length > 4) throw new TypeError("modifiers must be an array of up to 4 modifier names");
+  const out: string[] = [];
+  for (const item of args.modifiers) {
+    if (typeof item !== "string") throw new TypeError("each modifier must be a string");
+    const norm = item.toLowerCase();
+    if (!ALLOWED_MODIFIERS.has(norm)) throw new TypeError(`unsupported modifier: ${item}`);
+    if (!out.includes(norm)) out.push(norm);
+  }
+  return out;
+}
 
 export const desktopKeyPressTool: ToolDefinition = {
   name: "desktop.key_press",
-  description: "Press Enter, Tab, Escape, Delete, or an arrow key in the focused macOS application.",
+  description: "Press a key or keyboard shortcut (with optional command, control, option, shift modifiers) in the focused macOS application.",
   tier: "T1",
   schema: {
     type: "object",
     additionalProperties: false,
     required: ["key"],
-    properties: { key: { type: "string", enum: [...Object.keys(KEY_CODES), ...Object.keys(KEY_CODES).map((key) => key[0]?.toUpperCase() + key.slice(1))] } },
+    properties: {
+      key: { type: "string" },
+      modifiers: { type: "array", items: { type: "string", enum: ["command", "control", "option", "shift"] }, maxItems: 4 },
+    },
   },
   validate(args) {
     const key = requireString(args, "key").toLowerCase();
     if (!(key in KEY_CODES)) throw new TypeError("unsupported key");
+    parseModifiers(args);
   },
-  risk: (args) => ({ tier: requireString(args, "key").toLowerCase() === "enter" ? "T2" : "T1", reason: "key press can submit the focused UI" }),
-  readback: (args) => `Press ${requireString(args, "key")} in the focused application`,
+  risk: (args) => {
+    const key = requireString(args, "key").toLowerCase();
+    const mods = parseModifiers(args);
+    const tier = key === "enter" || mods.length > 0 ? "T2" : "T1";
+    return { tier, reason: "key press or shortcut can trigger commands in the focused UI" };
+  },
+  readback: (args) => {
+    const mods = parseModifiers(args);
+    const combo = mods.length > 0 ? `${mods.join("+")}+${requireString(args, "key")}` : requireString(args, "key");
+    return `Press ${combo} in the focused application`;
+  },
   async execute(args, context): Promise<ToolResult> {
     requireMac();
     const key = requireString(args, "key").toLowerCase();
+    const mods = parseModifiers(args);
     const code = KEY_CODES[key] as number;
-    await osascript(
-      [
-        "on run argv",
-        "set keyCode to item 1 of argv as integer",
-        "tell application \"System Events\" to key code keyCode",
-        "end run",
-      ],
-      [String(code)],
-      context.workspace,
-      context.signal,
-    );
-    return { content: `pressed ${key}`, data: { key, keyCode: code } };
+    if (butlerAxBinary()) {
+      await runButlerAx(["key", key, mods.join(",")], context, 5_000);
+    } else {
+      const modClause = mods.length > 0 ? ` using {${mods.map((m) => `${m} down`).join(", ")}}` : "";
+      await osascript(
+        [
+          "on run argv",
+          "set keyCode to item 1 of argv as integer",
+          `tell application "System Events" to key code keyCode${modClause}`,
+          "end run",
+        ],
+        [String(code)],
+        context.workspace,
+        context.signal,
+      );
+    }
+    const combo = mods.length > 0 ? `${mods.join("+")}+${key}` : key;
+    return { content: `pressed ${combo}`, data: { key, keyCode: code, modifiers: mods } };
   },
 };
 
@@ -216,7 +269,9 @@ export const desktopMousePositionTool: ToolDefinition = {
   readback: () => "Read the cursor position",
   async execute(_args, context): Promise<ToolResult> {
     requireMac();
-    const output = await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
+    const output = butlerAxBinary()
+      ? await runButlerAx(["position"], context, 5_000)
+      : await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
     const point = parseMousePoint(JSON.parse(output), "position");
     return { content: `cursor at ${point.x},${point.y}`, data: { x: point.x, y: point.y } };
   },
@@ -371,29 +426,116 @@ export const desktopUiTreeTool: ToolDefinition = {
   async execute(args, context): Promise<ToolResult> {
     requireMac();
     const maxElements = optionalNumber(args, "maxElements") ?? 40;
-    const helperPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
-    let output: string;
-    if (existsSync(helperPath)) {
-      const res = await runProcess([helperPath, String(maxElements)], {
-        cwd: context.workspace,
-        env: sanitizedEnv(),
-        timeoutMs: 5_000,
-        ...(context.signal ? { signal: context.signal } : {}),
-      });
-      if (res.exitCode !== 0) throw new Error(res.stderr.trim() || "butler-ax failed");
-      output = res.stdout.trim();
-    } else {
-      output = await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
-    }
-    const parsed = JSON.parse(output) as { app?: string; window?: string; elements?: Array<{ role: string; label: string; x: number; y: number; w: number; h: number }> };
+    const output = butlerAxBinary()
+      ? await runButlerAx(["tree", String(maxElements)], context, 5_000)
+      : await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
+    const parsed = JSON.parse(output) as { app?: string; window?: string; elements?: Array<{ ref?: string; role: string; label: string; x: number; y: number; w: number; h: number }> };
     const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
-    const lines = elements.map((el, idx) => `${idx + 1}. [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
+    const lines = elements.map((el, idx) => `${el.ref ?? `@e${idx + 1}`} [${el.role}] ${JSON.stringify(el.label)} at (${el.x}, ${el.y}) ${el.w}x${el.h}`);
     const header = `Frontmost app: ${parsed.app ?? "unknown"}${parsed.window ? ` (${parsed.window})` : ""} (${elements.length} interactive elements)`;
     return {
       content: lines.length > 0 ? `${header}\n${lines.join("\n")}` : `${header}\n(no interactive elements exposed in the focused window)`,
       data: { app: parsed.app ?? "", window: parsed.window ?? "", count: elements.length },
       untrusted: true,
     };
+  },
+};
+
+
+export const desktopPressElementTool: ToolDefinition = {
+  name: "desktop.press_element",
+  description: "Move the cursor visibly to a UI element ref (such as @e1 from desktop.ui_tree) and press it via macOS Accessibility AXPress.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["ref"],
+    properties: {
+      ref: { type: "string", pattern: "^@e[1-9][0-9]*$" },
+      durationMs: { type: "integer", minimum: 0, maximum: MAX_MOUSE_DURATION_MS },
+    },
+  },
+  validate(args) {
+    const ref = requireString(args, "ref");
+    if (!/^@e[1-9][0-9]*$/.test(ref)) throw new TypeError("ref must match @e1, @e2, ...");
+    mouseDuration(args);
+  },
+  risk: () => ({ tier: "T2", reason: "pressing a UI element activates the target control" }),
+  readback: (args) => `Press element ${requireString(args, "ref")}`,
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const ref = requireString(args, "ref");
+    const durationMs = mouseDuration(args);
+    const output = await runButlerAx(["press", ref, String(durationMs)], context);
+    const parsed = JSON.parse(output) as { start?: unknown; end?: unknown; method?: string };
+    const start = parseMousePoint(parsed.start, "start");
+    const end = parseMousePoint(parsed.end, "end");
+    return {
+      content: `pressed ${ref} via ${parsed.method ?? "AXPress"} at ${end.x},${end.y}`,
+      data: { ref, method: parsed.method ?? "AXPress", start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y } },
+    };
+  },
+};
+
+export const desktopMenuBarTool: ToolDefinition = {
+  name: "desktop.menu_bar",
+  description: "Read the top-level menu bar commands of the frontmost macOS application.",
+  tier: "T0",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      maxItems: { type: "integer", minimum: 10, maximum: 120 },
+    },
+  },
+  validate(args) {
+    const maxItems = optionalNumber(args, "maxItems");
+    if (maxItems !== undefined && (!Number.isInteger(maxItems) || maxItems < 10 || maxItems > 120)) {
+      throw new TypeError("maxItems must be an integer from 10 to 120");
+    }
+  },
+  readback: () => "Inspect menu bar items of the frontmost application",
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const maxItems = optionalNumber(args, "maxItems") ?? 80;
+    const output = await runButlerAx(["menus", String(maxItems)], context, 5_000);
+    const parsed = JSON.parse(output) as { app?: string; items?: Array<{ menu: string; title: string }> };
+    const items = Array.isArray(parsed.items) ? parsed.items : [];
+    const lines = items.map((item) => `${item.menu} > ${item.title}`);
+    return {
+      content: `Menu bar for ${parsed.app ?? "unknown"} (${items.length} items):\n${lines.join("\n")}`,
+      data: { app: parsed.app ?? "", count: items.length },
+      untrusted: true,
+    };
+  },
+};
+
+export const desktopMenuClickTool: ToolDefinition = {
+  name: "desktop.menu_click",
+  description: "Trigger a menu bar command in the frontmost macOS application by menu name and item title.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["menu", "item"],
+    properties: {
+      menu: { type: "string", maxLength: 80 },
+      item: { type: "string", maxLength: 120 },
+    },
+  },
+  validate(args) {
+    const menu = requireString(args, "menu");
+    const item = requireString(args, "item");
+    if (menu.includes("\0") || item.includes("\0")) throw new TypeError("invalid menu or item name");
+  },
+  risk: () => ({ tier: "T2", reason: "menu command activates an application action" }),
+  readback: (args) => `Trigger menu ${requireString(args, "menu")} > ${requireString(args, "item")}`,
+  async execute(args, context): Promise<ToolResult> {
+    requireMac();
+    const menu = requireString(args, "menu");
+    const item = requireString(args, "item");
+    await runButlerAx(["menu-press", menu, item], context, 5_000);
+    return { content: `triggered ${menu} > ${item}`, data: { menu, item } };
   },
 };
 

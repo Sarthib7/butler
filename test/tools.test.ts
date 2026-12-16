@@ -6,7 +6,7 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
+import { desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
@@ -125,4 +125,24 @@ test("desktop.ui_tree is registered and validates maxElements", () => {
   validateToolArgs(desktopUiTreeTool, { maxElements: 25 });
   assert.throws(() => desktopUiTreeTool.validate({ maxElements: 2 }), /maxElements/);
   assert.throws(() => desktopUiTreeTool.validate({ maxElements: 100 }), /maxElements/);
+});
+
+test("butler-ax v2 tools register and validate refs, menus, and modifier shortcuts", () => {
+  assert.equal(toolsByName.get("desktop.press_element"), desktopPressElementTool);
+  assert.equal(toolsByName.get("desktop.menu_bar"), desktopMenuBarTool);
+  assert.equal(toolsByName.get("desktop.menu_click"), desktopMenuClickTool);
+  assert.equal(desktopMenuBarTool.tier, "T0");
+  assert.equal(desktopPressElementTool.tier, "T2");
+  assert.equal(desktopMenuClickTool.tier, "T2");
+
+  validateToolArgs(desktopPressElementTool, { ref: "@e1", durationMs: 150 });
+  assert.throws(() => desktopPressElementTool.validate({ ref: "e1" }), /@e1/);
+  assert.throws(() => desktopPressElementTool.validate({ ref: "@e0" }), /@e1/);
+
+  validateToolArgs(desktopMenuBarTool, { maxItems: 50 });
+  assert.throws(() => desktopMenuBarTool.validate({ maxItems: 5 }), /maxItems/);
+
+  validateToolArgs(desktopMenuClickTool, { menu: "File", item: "New tab" });
+  validateToolArgs(desktopKeyPressTool, { key: "t", modifiers: ["command"] });
+  assert.throws(() => desktopKeyPressTool.validate({ key: "t", modifiers: ["super"] }), /unsupported modifier/);
 });
