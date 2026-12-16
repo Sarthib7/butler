@@ -81,7 +81,7 @@ export class AgentRunner {
     actionRunner.record({ type: "task_start", task: taskNumber, text: prompt });
     if (this.options.auto) {
       actionRunner.record({ type: "auto_mode", on: true, scope: { type: "task" } });
-      actionRunner.record({ type: "auto_confirm", via: "key" });
+      actionRunner.record({ type: "auto_confirm", via: "api" });
     }
     const messages: ChatMessage[] = [
       { role: "system", content: SYSTEM_PROMPT },

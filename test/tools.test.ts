@@ -6,7 +6,7 @@ import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
-import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool } from "../src/tools/desktop.js";
+import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool, MacDesktopDriver } from "../src/tools/desktop.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import type { BrowserToolHost, ToolContext } from "../src/tools/types.js";
@@ -159,6 +159,27 @@ test("desktop.scroll is T1 and accepts only bounded nonzero integer scroll delta
   assert.throws(() => validateToolArgs(desktopScrollTool, { dx: null }), /dx must be a finite number/);
   assert.throws(() => validateToolArgs(desktopScrollTool, { dy: -400, extra: 1 }), /unknown argument/);
   assert.match(await desktopScrollTool.readback({ dy: -400 }, context(process.cwd())), /down \(0, -400\)/);
+});
+
+test("macOS element presses require a fresh snapshot from the same task", async (t) => {
+  const run = t.mock.fn(async (args: string[]) => args[0] === "tree" ? JSON.stringify({
+    app: "Notes", window: "Fixture", elements: [{ ref: "@e1", role: "Button", label: "Save", x: 10, y: 20, w: 5, h: 6 }],
+  }) : '{"start":{"x":0,"y":0},"end":{"x":10,"y":20},"method":"AXPress"}');
+  const driver = new MacDesktopDriver({ available: () => true, run });
+  const task = { workspace: process.cwd() };
+  const otherTask = { ...task };
+  const stale = /stale element ref @e1: run desktop.ui_tree first/;
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  assert.equal(run.mock.callCount(), 0);
+  await driver.uiTree(5, task);
+  await assert.rejects(driver.pressElement("@e1", 250, otherTask), stale);
+  await driver.pressElement("@e1", 250, task);
+  assert.deepEqual(run.mock.calls[1]?.arguments[0], ["press", "@e1", "250", "Notes", "Button", "Save"]);
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  await driver.uiTree(5, task);
+  await driver.menuClick("File", "New", task);
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  assert.equal(run.mock.callCount(), 4);
 });
 
 test("desktop.focused_element is T0 and takes no arguments", () => {

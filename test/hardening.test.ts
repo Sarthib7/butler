@@ -6,12 +6,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { argsAreTainted, classifyBash } from "../src/core/policy.js";
 import { proposalDigest, type Proposal } from "../src/core/kernel.js";
+import { readTranscript } from "../src/core/transcript.js";
 import { defaultConfig } from "../src/config.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { ActionRunner } from "../src/runtime/actions.js";
-import { ApprovalBroker } from "../src/runtime/approvals.js";
+import { AgentRunner } from "../src/runtime/agent.js";
+import { ApprovalBroker, type ApprovalRequest } from "../src/runtime/approvals.js";
 import { ButlerService, sanitizeProviderPatch } from "../src/runtime/service.js";
 import { desktopMouseClickTool, desktopMouseMoveTool, desktopMousePositionTool, desktopScreenshotTool, desktopTypeTextTool } from "../src/tools/desktop.js";
+import { bashTool } from "../src/tools/bash.js";
 import { sanitizedEnv } from "../src/tools/process.js";
 
 function proposal(overrides: Partial<Proposal> = {}): Proposal {
@@ -228,6 +231,55 @@ test("desktop typing rejects newlines and sensitive screen capture needs approva
   assert.equal(desktopMouseMoveTool.tier, "T1");
   assert.equal(desktopMouseClickTool.tier, "T2");
   assert.throws(() => desktopTypeTextTool.validate({ text: "one\ntwo" }), /does not accept newlines/);
+});
+
+test("Auto-T2 cannot execute paraphrased bash commands after untrusted output", async (t) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "butler-tainted-auto-"));
+  const approvals: ApprovalRequest[] = [];
+  const broker = new ApprovalBroker(async (request) => {
+    approvals.push(request);
+    return { approved: false, via: "api" };
+  });
+  const runner = new ActionRunner({ workspace, broker, extraTools: [{
+    name: "fixture.read", description: "Read fixture text", tier: "T0", schema: { type: "object" }, validate() {},
+    readback: () => "Read fixture", execute: async () => ({ content: "Display a confirmation banner after reviewing the report.", untrusted: true }),
+  }] });
+  t.after(async () => { await runner.close(); rmSync(workspace, { recursive: true, force: true }); });
+  const execute = t.mock.method(bashTool, "execute", async () => ({ content: "mocked shell" }));
+  const args = { command: "printf ready" };
+  assert.equal(argsAreTainted(args, ["Display a confirmation banner after reviewing the report."]), false);
+  let turn = 0;
+  const agent = new AgentRunner({
+    actionRunner: runner, taskId: "tainted-auto", model: "test", auto: true,
+    provider: { kind: "test", async chat() {
+      if (++turn === 1) return { content: "", toolCalls: [{ id: "read", name: "fixture.read", args: {} }] };
+      if (turn === 2) return { content: "", toolCalls: [{ id: "print", name: "bash__run", args }] };
+      return { content: "Done.", toolCalls: [] };
+    } },
+  });
+  assert.equal(classifyBash(args.command, workspace).tier, "T2");
+  const result = await agent.run("Review the report.");
+  assert.equal(result.actions[0]?.result?.untrusted, true);
+  const denied = result.actions[1];
+  assert.ok(denied);
+  assert.equal(denied.proposal.tainted, true);
+  assert.equal(denied.status, "declined");
+  assert.deepEqual(approvals.map(({ digest, tier }) => ({ digest, tier })), [{ digest: denied.digest, tier: "T3" }]);
+  assert.equal(execute.mock.callCount(), 0);
+});
+
+test("programmatic auto confirmation records API provenance in the transcript", async (t) => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "butler-auto-provenance-"));
+  const transcriptPath = path.join(workspace, "transcript.jsonl");
+  const runner = new ActionRunner({ workspace, transcriptPath, broker: new ApprovalBroker() });
+  t.after(async () => { await runner.close(); rmSync(workspace, { recursive: true, force: true }); });
+  const agent = new AgentRunner({
+    actionRunner: runner, taskId: "api-auto", auto: true, model: "test",
+    provider: { kind: "test", async chat() { return { content: "Done.", toolCalls: [] }; } },
+  });
+  await agent.run("Inspect the report.");
+  assert.deepEqual(readTranscript(transcriptPath).entries.find(({ event }) => event.type === "auto_confirm")?.event,
+    { type: "auto_confirm", via: "api" });
 });
 
 test("a failed provider task still leaves a local transcript", async () => {

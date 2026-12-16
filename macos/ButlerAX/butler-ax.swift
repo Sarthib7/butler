@@ -65,8 +65,11 @@ func fail(_ message: String) -> Never {
 }
 
 func emitJson<T: Encodable>(_ value: T) {
-  let data = try! JSONEncoder().encode(value)
-  FileHandle.standardOutput.write(data)
+  do {
+    FileHandle.standardOutput.write(try JSONEncoder().encode(value))
+  } catch {
+    fail("json encode failed")
+  }
 }
 
 func copyAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
@@ -74,6 +77,15 @@ func copyAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
   let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
   guard err == .success, let value else { return nil }
   return value
+}
+
+func asAXElement(_ value: CFTypeRef?) -> AXUIElement? {
+  guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+  return (value as! AXUIElement)
+}
+
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+  return (copyAttr(element, kAXChildrenAttribute) as? [AnyObject] ?? []).compactMap { asAXElement($0) }
 }
 
 func stringAttr(_ el: AXUIElement, _ attr: String) -> String {
@@ -128,7 +140,7 @@ func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CG
   requirePostAccess()
   guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
   let start = cursorPosition()
-  let steps = max(1, durationMs / 16)
+  let steps = max(1, min(5000, max(0, durationMs)) / 16)
   for step in 1...steps {
     let ratio = Double(step) / Double(steps)
     let pt = CGPoint(x: start.x + (target.x - start.x) * ratio, y: start.y + (target.y - start.y) * ratio)
@@ -160,7 +172,7 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
     fail("no frontmost application")
   }
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
-  let windowEl = (copyAttr(appEl, kAXFocusedWindowAttribute) ?? copyAttr(appEl, kAXMainWindowAttribute)) as! AXUIElement?
+  let windowEl = asAXElement(copyAttr(appEl, kAXFocusedWindowAttribute)) ?? asAXElement(copyAttr(appEl, kAXMainWindowAttribute))
   let windowTitle = windowEl.map { stringAttr($0, kAXTitleAttribute) } ?? ""
 
   var results: [(AXUIElement, UIElementOut)] = []
@@ -171,16 +183,13 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
     if results.count >= maxItems || visited >= maxVisit || depth > 8 { return }
     visited += 1
     let role = stringAttr(el, kAXRoleAttribute)
+    if role == kAXSecureTextFieldSubrole || stringAttr(el, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return }
     if interactiveRoles.contains(role),
        let pos = pointAttr(el, kAXPositionAttribute),
        let size = sizeAttr(el, kAXSizeAttribute),
        size.width > 2 && size.height > 2 {
-      let rawLabel = [
-        stringAttr(el, kAXTitleAttribute),
-        stringAttr(el, kAXDescriptionAttribute),
-        stringAttr(el, kAXHelpAttribute),
-        stringAttr(el, kAXValueAttribute),
-      ].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+      let rawLabel = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
+        .lazy.map { stringAttr(el, $0) }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
       let label = String(rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
       let ref = "@e\(results.count + 1)"
       let item = UIElementOut(
@@ -194,11 +203,9 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
       )
       results.append((el, item))
     }
-    if let children = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
-      for child in children {
-        if results.count >= maxItems || visited >= maxVisit { break }
-        walk(child, depth + 1)
-      }
+    for child in axChildren(el) {
+      if results.count >= maxItems || visited >= maxVisit { break }
+      walk(child, depth + 1)
     }
   }
 
@@ -220,9 +227,7 @@ func emitTree(maxItems: Int) {
 }
 
 func focusedElement(_ root: AXUIElement) -> AXUIElement? {
-  guard let element = copyAttr(root, kAXFocusedUIElementAttribute),
-        CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
-  return (element as! AXUIElement)
+  return asAXElement(copyAttr(root, kAXFocusedUIElementAttribute))
 }
 
 let keyMap: [String: CGKeyCode] = [
@@ -266,21 +271,16 @@ case "menus":
   let maxItems = min(120, max(10, Int(args.dropFirst().first ?? "80") ?? 80))
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
   var items: [MenuItemOut] = []
-  if let menuBar = copyAttr(appEl, kAXMenuBarAttribute) as! AXUIElement?,
-     let topMenus = copyAttr(menuBar, kAXChildrenAttribute) as? [AXUIElement] {
-    for top in topMenus {
+  if let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute)) {
+    for top in axChildren(menuBar) {
       let menuTitle = stringAttr(top, kAXTitleAttribute)
       if menuTitle.isEmpty || menuTitle == "Apple" { continue }
-      if let subMenus = copyAttr(top, kAXChildrenAttribute) as? [AXUIElement] {
-        for sub in subMenus {
-          if let children = copyAttr(sub, kAXChildrenAttribute) as? [AXUIElement] {
-            for item in children {
-              if items.count >= maxItems { break }
-              let title = stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
-              if !title.isEmpty {
-                items.append(MenuItemOut(menu: menuTitle, title: title))
-              }
-            }
+      for sub in axChildren(top) {
+        for item in axChildren(sub) {
+          if items.count >= maxItems { break }
+          let title = stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+          if !title.isEmpty {
+            items.append(MenuItemOut(menu: menuTitle, title: title))
           }
         }
       }
@@ -295,27 +295,22 @@ case "menu-press":
   let targetItem = args[2].lowercased()
   guard let front = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application") }
   let appEl = AXUIElementCreateApplication(front.processIdentifier)
-  guard let menuBar = copyAttr(appEl, kAXMenuBarAttribute) as! AXUIElement?,
-        let topMenus = copyAttr(menuBar, kAXChildrenAttribute) as? [AXUIElement] else {
+  guard let menuBar = asAXElement(copyAttr(appEl, kAXMenuBarAttribute)) else {
     fail("menu bar unavailable")
   }
   var pressed = false
-  for top in topMenus {
+  for top in axChildren(menuBar) {
     if stringAttr(top, kAXTitleAttribute).lowercased() != targetMenu { continue }
-    if let subMenus = copyAttr(top, kAXChildrenAttribute) as? [AXUIElement] {
-      for sub in subMenus {
-        if let children = copyAttr(sub, kAXChildrenAttribute) as? [AXUIElement] {
-          for item in children {
-            if stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetItem {
-              let err = AXUIElementPerformAction(item, kAXPressAction as CFString)
-              if err != .success { fail("AXPress failed on menu item (code \(err.rawValue))") }
-              pressed = true
-              break
-            }
-          }
+    for sub in axChildren(top) {
+      for item in axChildren(sub) {
+        if stringAttr(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetItem {
+          let err = AXUIElementPerformAction(item, kAXPressAction as CFString)
+          if err != .success { fail("AXPress failed on menu item (code \(err.rawValue))") }
+          pressed = true
+          break
         }
-        if pressed { break }
       }
+      if pressed { break }
     }
     if pressed { break }
   }
@@ -353,13 +348,21 @@ case "scroll":
   emitJson(ScrollOut(dx: dx, dy: dy))
 
 case "press":
-  guard args.count >= 2 else { fail("usage: butler-ax press <@eN> [durationMs]") }
-  let rawRef = args[1].replacingOccurrences(of: "@e", with: "")
-  guard let index = Int(rawRef), index >= 1 else { fail("invalid element ref: \(args[1])") }
+  guard (2...3).contains(args.count) || args.count == 6 else {
+    fail("usage: butler-ax press <@eN> [durationMs] [expectedApp expectedRole expectedLabel]")
+  }
+  let rawRef = args[1]
+  guard rawRef.hasPrefix("@e"), let index = Int(rawRef.dropFirst(2)), index >= 1, rawRef == "@e\(index)" else {
+    fail("invalid element ref: \(rawRef)")
+  }
   let dur = args.count >= 3 ? (Int(args[2]) ?? 200) : 200
   let collected = collectElements(maxItems: max(index, 40))
-  guard index <= collected.elements.count else { fail("element ref @e\(index) not found (only \(collected.elements.count) elements)") }
+  let stale = "stale element ref @e\(index): UI changed; run desktop.ui_tree again"
+  guard index <= collected.elements.count else {
+    fail(args.count == 6 ? stale : "element ref @e\(index) not found (only \(collected.elements.count) elements)")
+  }
   let (el, meta) = collected.elements[index - 1]
+  if args.count == 6 && (collected.app != args[3] || meta.role != args[4] || meta.label != args[5]) { fail(stale) }
   let target = CGPoint(x: Double(meta.x), y: Double(meta.y))
   let moved = smoothMove(to: target, durationMs: dur)
   let err = AXUIElementPerformAction(el, kAXPressAction as CFString)

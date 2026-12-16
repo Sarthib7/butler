@@ -4,7 +4,7 @@ import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
-import { parseMousePoint, selectDesktopDriver, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeResult } from "./desktop-driver.js";
+import { parseMousePoint, selectDesktopDriver, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
 import { WindowsDesktopDriver } from "./desktop-windows.js";
 import { runProcess, sanitizedEnv } from "./process.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
@@ -541,10 +541,14 @@ export const desktopFrontmostAppTool: ToolDefinition = {
   },
 };
 
-class MacDesktopDriver implements DesktopDriver {
+export class MacDesktopDriver implements DesktopDriver {
   readonly platform = "darwin";
+  private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
+
+  constructor(private readonly ax = { available: () => Boolean(butlerAxBinary()), run: runButlerAx }) {}
 
   async openApp(name: string, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     const result = await runProcess(["open", "-a", name], {
       cwd: context.workspace,
       env: sanitizedEnv(),
@@ -564,6 +568,7 @@ class MacDesktopDriver implements DesktopDriver {
   }
 
   async typeText(text: string, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     await osascript(
       [
         "on run argv",
@@ -578,6 +583,7 @@ class MacDesktopDriver implements DesktopDriver {
   }
 
   async keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     if (butlerAxBinary()) {
       await runButlerAx(["key", key, modifiers.join(",")], context, 5_000);
     } else {
@@ -608,19 +614,27 @@ class MacDesktopDriver implements DesktopDriver {
   }
 
   mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    this.lastSnapshot = undefined;
     return runMouseAction("click", x, y, durationMs, context);
   }
 
   async scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     await runButlerAx(["scroll", String(dx), String(dy)], context, 5_000);
   }
 
   async uiTree(maxElements: number, context: DesktopExecContext): Promise<UiTreeResult> {
-    const output = butlerAxBinary()
-      ? await runButlerAx(["tree", String(maxElements)], context, 5_000)
+    this.lastSnapshot = undefined;
+    const hasAx = this.ax.available();
+    const output = hasAx
+      ? await this.ax.run(["tree", String(maxElements)], context, 5_000)
       : await osascriptJxa(UI_TREE_JXA_LINES, [String(maxElements)], context.workspace, context.signal);
     const parsed = JSON.parse(output) as UiTreeResult;
-    return { ...parsed, elements: Array.isArray(parsed.elements) ? parsed.elements : [] };
+    const elements = Array.isArray(parsed.elements) ? parsed.elements : [];
+    if (hasAx) {
+      this.lastSnapshot = { app: parsed.app, context, elements: new Map(elements.flatMap((element) => element.ref ? [[element.ref, element]] : [])) };
+    }
+    return { ...parsed, elements };
   }
 
   async focusedElement(context: DesktopExecContext): Promise<FocusedElementResult> {
@@ -628,7 +642,11 @@ class MacDesktopDriver implements DesktopDriver {
   }
 
   async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
-    const output = await runButlerAx(["press", ref, String(durationMs)], context);
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (snapshot?.context !== context || !expected) throw new Error(`stale element ref ${ref}: run desktop.ui_tree first`);
+    this.lastSnapshot = undefined;
+    const output = await this.ax.run(["press", ref, String(durationMs), snapshot.app, expected.role, expected.label], context);
     const parsed = JSON.parse(output) as { start?: unknown; end?: unknown; method?: string };
     return { start: parseMousePoint(parsed.start, "start"), end: parseMousePoint(parsed.end, "end"), method: parsed.method ?? "AXPress" };
   }
@@ -640,7 +658,8 @@ class MacDesktopDriver implements DesktopDriver {
   }
 
   async menuClick(menu: string, item: string, context: DesktopExecContext): Promise<void> {
-    await runButlerAx(["menu-press", menu, item], context, 5_000);
+    this.lastSnapshot = undefined;
+    await this.ax.run(["menu-press", menu, item], context, 5_000);
   }
 
   async screenshot(targetPath: string, context: DesktopExecContext): Promise<void> {

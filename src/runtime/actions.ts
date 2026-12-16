@@ -128,7 +128,7 @@ export class ActionRunner {
       tool: tool.name,
       args,
       tier: hostRisk?.tier ?? tool.tier,
-      tainted: argsAreTainted(args, this.untrustedTexts),
+      tainted: (toolName === "bash.run" && this.untrustedTexts.length > 0) || argsAreTainted(args, this.untrustedTexts),
       ...(refusal ? { refusal } : {}),
       readback: await tool.readback(args, this.context),
       ...(target ? { target } : {}),
