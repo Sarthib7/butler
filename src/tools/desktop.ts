@@ -4,7 +4,7 @@ import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
-import { parseMousePoint, selectDesktopDriver, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
+import { parseMousePoint, selectDesktopDriver, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
 import { WindowsDesktopDriver } from "./desktop-windows.js";
 import { runProcess, sanitizedEnv } from "./process.js";
 import type { ToolDefinition, ToolResult } from "./types.js";
@@ -35,13 +35,16 @@ function butlerAxBinary(): string | undefined {
 async function runButlerAx(args: string[], context: DesktopExecContext, timeoutMs = 10_000): Promise<string> {
   const binary = butlerAxBinary();
   if (!binary) throw new Error("butler-ax binary is not built");
+  const drag = args[0] === "drag";
+  if (drag) context.signal?.throwIfAborted();
   const result = await runProcess([binary, ...args], {
     cwd: context.workspace,
-    env: sanitizedEnv(),
+    env: { ...sanitizedEnv(), ...(drag ? { BUTLER_DRAG_CANCEL_ON_EOF: "1" } : {}) },
+    cancelViaStdin: drag,
     timeoutMs,
     ...(context.signal ? { signal: context.signal } : {}),
   });
-  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "butler-ax failed");
+  if (result.exitCode !== 0 || result.killed) throw new Error(result.stderr.trim() || "butler-ax failed");
   return result.stdout.trim();
 }
 
@@ -49,6 +52,7 @@ const MAX_MOUSE_COORDINATE = 100_000;
 const MAX_MOUSE_DURATION_MS = 5_000;
 const DEFAULT_MOUSE_DURATION_MS = 250;
 const DEFAULT_AX_PRESS_DURATION_MS = 260;
+const DEFAULT_DRAG_DURATION_MS = 400;
 
 const MOUSE_JXA_LINES = [
   "ObjC.import(\"CoreGraphics\")",
@@ -276,6 +280,64 @@ export const desktopMouseClickTool: ToolDefinition = {
     return {
       content: `clicked at ${action.end.x},${action.end.y}`,
       data: { x: action.end.x, y: action.end.y, start: { x: action.start.x, y: action.start.y }, end: { x: action.end.x, y: action.end.y }, durationMs, button: "left" },
+      verified,
+    };
+  },
+};
+
+function dragPoints(args: JsonObject): MousePoint[] {
+  const points = args.points;
+  if (!Array.isArray(points) || points.length < 2 || points.length > 64) {
+    throw new TypeError("points must contain 2 to 64 screen coordinates");
+  }
+  return Array.from(points, (point) => {
+    if (typeof point !== "object" || point === null || Array.isArray(point) ||
+        Object.keys(point).some((key) => key !== "x" && key !== "y")) {
+      throw new TypeError("each drag point must be an object with x and y coordinates");
+    }
+    return finitePoint(point);
+  });
+}
+
+export const desktopMouseDragTool: ToolDefinition = {
+  name: "desktop.mouse_drag",
+  description: "Hold the left mouse button while dragging through a polyline of global screen coordinates.",
+  tier: "T2",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["points"],
+    properties: {
+      points: {
+        type: "array", minItems: 2, maxItems: 64,
+        items: {
+          type: "object", additionalProperties: false, required: ["x", "y"],
+          properties: { x: { type: "number" }, y: { type: "number" } },
+        },
+      },
+      durationMs: { type: "integer", minimum: 0, maximum: MAX_MOUSE_DURATION_MS },
+    },
+  },
+  validate(args) {
+    dragPoints(args);
+    mouseDuration(args, DEFAULT_DRAG_DURATION_MS);
+  },
+  readback(args) {
+    const points = dragPoints(args);
+    const first = points[0]!;
+    const last = points.at(-1)!;
+    return `Drag cursor across ${points.length} points from (${first.x}, ${first.y}) to (${last.x}, ${last.y})`;
+  },
+  async execute(args, context): Promise<ToolResult> {
+    const points = dragPoints(args);
+    const durationMs = mouseDuration(args, DEFAULT_DRAG_DURATION_MS);
+    const { start, end, method = "drag" } = await desktopDriver().mouseDrag(points, durationMs, context);
+    const target = points.at(-1)!;
+    const verified = mouseVerified(end, target.x, target.y);
+    return {
+      content: verified ? `dragged across ${points.length} points to (${end.x}, ${end.y})`
+        : `drag ended at (${end.x}, ${end.y}) instead of (${target.x}, ${target.y})`,
+      data: { start: { ...start }, end: { ...end }, method, durationMs },
       verified,
     };
   },
@@ -630,6 +692,12 @@ export class MacDesktopDriver implements DesktopDriver {
   mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
     this.lastSnapshot = undefined;
     return runMouseAction("click", x, y, durationMs, context);
+  }
+
+  async mouseDrag(points: MousePoint[], durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    this.lastSnapshot = undefined;
+    const output = await this.ax.run(["drag", serializeMousePoints(points), String(durationMs)], context, 10_000);
+    return { ...parseMouseAction(output), method: "drag" };
   }
 
   async scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void> {

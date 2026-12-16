@@ -139,20 +139,16 @@ func insideActiveDisplay(_ point: CGPoint) -> Bool {
   return false
 }
 
-func postMouseMoved(_ point: CGPoint, from previous: CGPoint) {
-  CGWarpMouseCursorPosition(point)
-  if let ev = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
-    ev.setIntegerValueField(.mouseEventDeltaX, value: Int64(point.x - previous.x))
-    ev.setIntegerValueField(.mouseEventDeltaY, value: Int64(point.y - previous.y))
-    ev.post(tap: .cghidEventTap)
-  }
+func postMotion(_ point: CGPoint, from previous: CGPoint, type: CGEventType) -> Bool {
+  guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left),
+        CGWarpMouseCursorPosition(point) == .success else { return false }
+  event.setIntegerValueField(.mouseEventDeltaX, value: Int64(point.x - previous.x))
+  event.setIntegerValueField(.mouseEventDeltaY, value: Int64(point.y - previous.y))
+  event.post(tap: .cghidEventTap)
+  return true
 }
 
-func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoint) {
-  requirePostAccess()
-  guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
-  let start = cursorPosition()
-  let duration = Double(min(5000, max(0, durationMs))) / 1000
+func glide(from start: CGPoint, to target: CGPoint, duration: Double, post: (CGPoint, CGPoint) -> Bool) -> Bool {
   let interval = 0.008
   let startedAt = ProcessInfo.processInfo.systemUptime
   var elapsed = 0.0
@@ -166,12 +162,75 @@ func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CG
     let t = duration == 0 ? 1 : elapsed / duration
     let ratio = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
     let pt = CGPoint(x: start.x + (target.x - start.x) * ratio, y: start.y + (target.y - start.y) * ratio)
-    postMouseMoved(pt, from: previous)
+    guard post(pt, previous) else { return false }
     previous = pt
     tick = max(tick + 1, floor(elapsed / interval) + 1)
   } while elapsed < duration
+  return true
+}
+
+func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoint) {
+  requirePostAccess()
+  guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
+  let start = cursorPosition()
+  let duration = Double(min(5000, max(0, durationMs))) / 1000
+  guard glide(from: start, to: target, duration: duration, post: {
+    postMotion($0, from: $1, type: .mouseMoved)
+  }) else { fail("could not move cursor") }
   Thread.sleep(forTimeInterval: 0.025)
   return (start, cursorPosition())
+}
+
+func dragPoints(_ raw: String) -> [CGPoint] {
+  let pairs = raw.split(separator: ";", omittingEmptySubsequences: false)
+  guard (2...64).contains(pairs.count) else { fail("drag requires 2 to 64 points") }
+  return pairs.map { pair in
+    let coordinates = pair.split(separator: ",", omittingEmptySubsequences: false)
+    guard coordinates.count == 2, let x = Double(coordinates[0]), let y = Double(coordinates[1]),
+          x.isFinite, y.isFinite else { fail("drag points require finite x,y coordinates") }
+    let point = CGPoint(x: x, y: y)
+    guard insideActiveDisplay(point) else { fail("drag point is outside the active displays") }
+    return point
+  }
+}
+
+func dragAlong(_ points: [CGPoint], durationMs: Int) -> MouseActionOut {
+  let cancelOnEOF = ProcessInfo.processInfo.environment["BUTLER_DRAG_CANCEL_ON_EOF"] == "1"
+  func cancelled() -> Bool {
+    guard cancelOnEOF else { return false }
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    return poll(&input, 1, 0) != 0
+  }
+  let first = points[0]
+  let moved = smoothMove(to: first, durationMs: 120)
+  guard !cancelled() else { fail("drag cancelled") }
+  guard abs(moved.end.x - first.x) <= 1, abs(moved.end.y - first.y) <= 1 else {
+    fail("cursor did not reach the first drag point")
+  }
+  guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: first, mouseButton: .left),
+        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: points[points.count - 1], mouseButton: .left)
+  else { fail("could not create drag events") }
+  down.post(tap: .cghidEventTap)
+  Thread.sleep(forTimeInterval: 0.015)
+  let duration = Double(min(5000, max(0, durationMs))) / 1000 / Double(points.count - 1)
+  var reached = first
+  var completed = true
+  for target in points.dropFirst() {
+    if !glide(from: reached, to: target, duration: duration, post: { point, previous in
+      guard !cancelled(), postMotion(point, from: previous, type: .leftMouseDragged) else { return false }
+      reached = point
+      return true
+    }) {
+      completed = false
+      break
+    }
+  }
+  up.location = reached
+  up.post(tap: .cghidEventTap)
+  guard completed else { fail(cancelled() ? "drag cancelled" : "could not move cursor while dragging") }
+  Thread.sleep(forTimeInterval: 0.025)
+  let end = cursorPosition()
+  return MouseActionOut(start: PointOut(x: first.x, y: first.y), end: PointOut(x: end.x, y: end.y), method: "drag")
 }
 
 func clickAt(_ target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoint) {
@@ -393,6 +452,13 @@ case "click":
   }
   let res = clickAt(CGPoint(x: x, y: y), durationMs: dur)
   emitJson(MouseActionOut(start: PointOut(x: res.start.x, y: res.start.y), end: PointOut(x: res.end.x, y: res.end.y), method: "click"))
+
+case "drag":
+  guard (2...3).contains(args.count), let duration = args.count == 3 ? Int(args[2]) : 400 else {
+    fail("usage: butler-ax drag <x1,y1;x2,y2;...> [durationMs]")
+  }
+  requirePostAccess()
+  emitJson(dragAlong(dragPoints(args[1]), durationMs: duration))
 
 case "scroll":
   requirePostAccess()

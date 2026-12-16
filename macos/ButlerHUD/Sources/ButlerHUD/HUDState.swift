@@ -13,7 +13,7 @@ enum HUDPhase: Equatable {
 @MainActor
 @Observable
 final class HUDState {
-  var phase: HUDPhase = .idle
+  private(set) var phase: HUDPhase = .idle
   var inConversation: Bool = false
   var transcript: String = ""
   var audioLevel: Float = 0.08
@@ -40,6 +40,12 @@ final class HUDState {
     self.client = client
     self.voice = voice
     self.speaker = speaker
+  }
+
+  private func setPhase(_ next: HUDPhase) {
+    guard phase != next else { return }
+    phase = next
+    onVisibilityChanged?(next != .idle)
   }
 
   func checkHealth() {
@@ -82,10 +88,9 @@ final class HUDState {
     hideTask?.cancel()
     transcript = ""
     audioLevel = 0.08
-    phase = .listening
+    setPhase(.listening)
     onCursorBadgeChanged?(false, "")
     onEdgeGlowChanged?(.listening)
-    onVisibilityChanged?(true)
 
     Task { [weak self] in
       guard let self else { return }
@@ -106,7 +111,6 @@ final class HUDState {
           guard let self, self.phase == .listening else { return }
           self.transcript = text
           self.audioLevel = level
-          self.onVisibilityChanged?(true)
         },
         onUtteranceComplete: { [weak self] spoken in
           guard let self, self.inConversation else { return }
@@ -138,8 +142,7 @@ final class HUDState {
     hideTask?.cancel()
     transcript = trimmed
     currentActionLabel = "Thinking…"
-    phase = .working
-    onVisibilityChanged?(true)
+    setPhase(.working)
     onCursorBadgeChanged?(true, "THINKING")
     onEdgeGlowChanged?(.working)
 
@@ -172,6 +175,7 @@ final class HUDState {
     if text.hasPrefix("Open ") { return "OPENING" }
     if text.hasPrefix("Press ") || text.hasPrefix("Click ") || (text.hasPrefix("Move ") && text.hasSuffix(" and click")) { return "CLICKING" }
     if text.hasPrefix("Move ") { return "MOVING" }
+    if text.hasPrefix("Drag ") { return "DRAGGING" }
     if text.hasPrefix("Type ") { return "TYPING" }
     if text.hasPrefix("Scroll ") { return "SCROLLING" }
     if text.hasPrefix("Inspect ") || text.hasPrefix("Read ") { return "READING" }
@@ -195,8 +199,7 @@ final class HUDState {
         t3Confirmation = ""
         pendingApproval = nil
         if activeTask != nil {
-          phase = .working
-          onVisibilityChanged?(true)
+          setPhase(.working)
           onCursorBadgeChanged?(true, Self.shortCursorTag(for: currentActionLabel))
           onEdgeGlowChanged?(.working)
         }
@@ -213,10 +216,9 @@ final class HUDState {
     pendingApproval = nil
     activeTask = nil
     currentActionLabel = ""
-    phase = .idle
+    setPhase(.idle)
     onCursorBadgeChanged?(false, "")
     onEdgeGlowChanged?(.off)
-    onVisibilityChanged?(false)
   }
 
   private func startPolling(taskId: String) {
@@ -239,11 +241,12 @@ final class HUDState {
               pendingApproval = approval
               t3Confirmation = ""
             }
-            phase = .approval
             currentActionLabel = approval.readback
-            onCursorBadgeChanged?(false, "")
-            onEdgeGlowChanged?(.approval)
-            onVisibilityChanged?(true)
+            if phase != .approval {
+              setPhase(.approval)
+              onCursorBadgeChanged?(false, "")
+              onEdgeGlowChanged?(.approval)
+            }
             if isNewApproval {
               if approval.tier == "T3" {
                 speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
@@ -271,11 +274,12 @@ final class HUDState {
               }
               break
             } else {
-              phase = .working
-              onVisibilityChanged?(true)
+              if phase != .working {
+                setPhase(.working)
+                onEdgeGlowChanged?(.working)
+              }
               let tag = task.actions.isEmpty ? "THINKING" : Self.shortCursorTag(for: currentActionLabel)
               onCursorBadgeChanged?(true, tag)
-              onEdgeGlowChanged?(.working)
             }
           }
         } catch {
@@ -344,18 +348,17 @@ final class HUDState {
 
   private func showDone(_ message: String) {
     let words = message.split(maxSplits: 5, whereSeparator: \.isWhitespace)
-    phase = .done(words.count <= 5 ? message : words.prefix(5).joined(separator: " ") + "…")
+    setPhase(.done(words.count <= 5 ? message : words.prefix(5).joined(separator: " ") + "…"))
     speakReply(message, hideAfter: 4.5)
   }
 
   private func showError(_ message: String) {
     onCursorBadgeChanged?(false, "")
-    phase = .error(message)
+    setPhase(.error(message))
     speakReply(message, hideAfter: 6)
   }
 
   private func speakReply(_ message: String, hideAfter seconds: Double) {
-    onVisibilityChanged?(true)
     if inConversation {
       onEdgeGlowChanged?(.listening)
       let replyPhase = phase

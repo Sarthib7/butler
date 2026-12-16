@@ -14,6 +14,7 @@ export interface ProcessOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   stdin?: string;
+  cancelViaStdin?: boolean;
   maxOutputBytes?: number;
   signal?: AbortSignal;
 }
@@ -108,7 +109,12 @@ export function runProcess(argv: string[], options: ProcessOptions): Promise<Pro
     };
 
     const kill = (): void => {
-      if (child.pid !== undefined) killTree(child.pid);
+      if (options.cancelViaStdin) {
+        child.stdin.end();
+        setTimeout(() => {
+          if (!settled && child.pid !== undefined) killTree(child.pid);
+        }, 250).unref();
+      } else if (child.pid !== undefined) killTree(child.pid);
       setTimeout(() => settle(child.exitCode), 1_200).unref();
     };
 
@@ -139,7 +145,7 @@ export function runProcess(argv: string[], options: ProcessOptions): Promise<Pro
     child.on("error", () => settle(null));
     child.stdin.on("error", () => {});
     if (options.stdin !== undefined) child.stdin.write(options.stdin);
-    child.stdin.end();
+    if (!options.cancelViaStdin) child.stdin.end();
 
     if (options.signal) {
       if (options.signal.aborted) onAbort();

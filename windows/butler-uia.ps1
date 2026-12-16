@@ -7,7 +7,9 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 public static class ButlerWin32 {
     [StructLayout(LayoutKind.Sequential)]
@@ -92,6 +94,30 @@ public static class ButlerWin32 {
     }
 
     public static void Click() { Send(Mouse(LeftDown), Mouse(LeftUp)); }
+
+    public static void Drag(double[] x, double[] y, int durationMs, bool cancelOnEOF) {
+        var cancel = cancelOnEOF ? Console.OpenStandardInput().ReadAsync(new byte[1], 0, 1) : null;
+        if (cancel != null && cancel.IsCompleted) throw new OperationCanceledException("drag cancelled");
+        Send(Mouse(LeftDown));
+        try {
+            Thread.Sleep(15);
+            var clock = Stopwatch.StartNew();
+            double segmentMs = (double)durationMs / (x.Length - 1);
+            for (int i = 1; i < x.Length; i++) {
+                int steps = Math.Max(1, (int)Math.Ceiling(segmentMs / 8));
+                for (int step = 1; step <= steps; step++) {
+                    double t = (double)step / steps;
+                    double delay = ((i - 1) + t) * segmentMs - clock.Elapsed.TotalMilliseconds;
+                    if (delay > 0) Thread.Sleep(TimeSpan.FromMilliseconds(delay));
+                    if (cancel != null && cancel.IsCompleted) throw new OperationCanceledException("drag cancelled");
+                    double ratio = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(2 - 2 * t, 3) / 2;
+                    Move(x[i - 1] + (x[i] - x[i - 1]) * ratio, y[i - 1] + (y[i] - y[i - 1]) * ratio);
+                }
+            }
+        } finally {
+            Send(Mouse(LeftUp));
+        }
+    }
 
     public static void Scroll(int dx, int dy) {
         var inputs = new List<Input>();
@@ -279,6 +305,35 @@ try {
                 $movement.end = Get-CursorPoint
             }
             Write-Json $movement
+        }
+        'drag' {
+            if ($arguments.Count -lt 1 -or $arguments.Count -gt 2) { throw 'usage: butler-uia drag <x1,y1;x2,y2;...> [durationMs]' }
+            $pairs = $arguments[0].Split(';')
+            if ($pairs.Count -lt 2 -or $pairs.Count -gt 64) { throw 'drag requires 2 to 64 points' }
+            $duration = if ($arguments.Count -eq 2) { [int]::Parse($arguments[1]) } else { 400 }
+            $duration = [Math]::Min(5000, [Math]::Max(0, $duration))
+            $culture = [Globalization.CultureInfo]::InvariantCulture
+            $screens = [Windows.Forms.Screen]::AllScreens
+            $xs = [double[]]::new($pairs.Count)
+            $ys = [double[]]::new($pairs.Count)
+            for ($i = 0; $i -lt $pairs.Count; $i++) {
+                $coordinates = $pairs[$i].Split(',')
+                if ($coordinates.Count -ne 2) { throw 'drag points require finite x,y coordinates' }
+                $x = [double]::Parse($coordinates[0], [Globalization.NumberStyles]::Float, $culture)
+                $y = [double]::Parse($coordinates[1], [Globalization.NumberStyles]::Float, $culture)
+                if (!([Math]::Abs($x) -le 100000 -and [Math]::Abs($y) -le 100000)) { throw 'invalid drag coordinates' }
+                $point = [Drawing.Point]::new([int][Math]::Round($x), [int][Math]::Round($y))
+                if (!($screens | Where-Object { $_.Bounds.Contains($point) } | Select-Object -First 1)) {
+                    throw 'drag point is outside the active displays'
+                }
+                $xs[$i] = $point.X
+                $ys[$i] = $point.Y
+            }
+            $movement = Move-Cursor $xs[0] $ys[0] 120
+            Confirm-CursorPosition $movement $xs[0] $ys[0]
+            [ButlerWin32]::Drag($xs, $ys, $duration, ($env:BUTLER_DRAG_CANCEL_ON_EOF -eq '1'))
+            Start-Sleep -Milliseconds 25
+            Write-Json @{ start = @{ x = $xs[0]; y = $ys[0] }; end = Get-CursorPoint; method = 'drag' }
         }
         'scroll' {
             $dx = [int]::Parse($arguments[0])
