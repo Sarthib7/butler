@@ -3,20 +3,28 @@ import Foundation
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-  private let client = ButlerClient.fromEnvironment()
+  private let settings = AppSettings()
+  private let daemonManager = DaemonManager()
+  private lazy var client = daemonManager.makeClient()
+  private let onboarding = OnboardingWindowController()
+  private let diagnostics = DiagnosticsWindowController()
   private let voice = VoiceRecognizer()
   private let speaker = VoiceSpeaker()
   private let fnMonitor = FnKeyMonitor()
   private lazy var state = HUDState(client: client, voice: voice, speaker: speaker)
   private var speakMenuItem: NSMenuItem?
+  private var engineMenuItem: NSMenuItem?
   private lazy var hudController = HUDPanelController(state: state)
   private let cursorBadge = CursorBadgeController()
   private let edgeGlow = EdgeGlowController()
   private var statusItem: NSStatusItem?
+  private var monitoredAccessibility: Bool?
+  private var quitting = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
     setupMenuBar()
+    AppLogger.logHUD("Butler opened.")
 
     state.onVisibilityChanged = { [weak self] visible in
       self?.hudController.setVisible(visible)
@@ -29,29 +37,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     fnMonitor.onToggle = { [weak self] in
-      self?.state.toggleConversation()
+      guard let self, self.requireEngine() else { return }
+      self.state.toggleConversation()
     }
     fnMonitor.onEscapePressed = { [weak self] in
       self?.state.takeOver()
     }
-    fnMonitor.start()
-    state.checkHealth()
+    daemonManager.onStatusChange = { [weak self] in self?.updateEngineStatus() }
+    refreshHotkeys()
+    updateEngineStatus()
+    Task { await startEngine() }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     fnMonitor.stop()
+    daemonManager.stop()
+  }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if quitting { return .terminateLater }
+    quitting = true
+    daemonManager.stop()
+    Task {
+      _ = await daemonManager.waitForStop()
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
+
+  private func startEngine() async {
+    if ProcessInfo.processInfo.environment["BUTLER_TOKEN"]?.isEmpty == false,
+       await daemonManager.startIfNeeded(settings: settings, allowBundled: false) { return }
+    guard !quitting else { return }
+    settings.importLegacyOpenAIKeyOnce()
+    if !settings.hasAPIKey(for: settings.provider) || !AXIsProcessTrusted() {
+      openSetup()
+    } else if !(await daemonManager.startIfNeeded(settings: settings)) {
+      openDiagnostics()
+    }
+  }
+
+  private func refreshHotkeys() {
+    let trusted = AXIsProcessTrusted()
+    if monitoredAccessibility != trusted {
+      monitoredAccessibility = trusted
+      fnMonitor.stop()
+      fnMonitor.start()
+    }
+  }
+
+  private func updateEngineStatus() {
+    switch daemonManager.status {
+    case .running:
+      state.daemonConnected = true
+      engineMenuItem?.title = "Butler: Connected"
+    case .starting:
+      state.daemonConnected = false
+      engineMenuItem?.title = "Butler: Starting…"
+    case .stopped, .error:
+      state.daemonConnected = false
+      engineMenuItem?.title = "Butler: Setup Needed"
+    }
+  }
+
+  private func requireEngine() -> Bool {
+    if case .running = daemonManager.status { return true }
+    openSetup()
+    return false
   }
 
   private func setupMenuBar() {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let button = item.button {
-      button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "ButlerHUD")
-      button.toolTip = "ButlerHUD: Press Fn+Cmd or Fn+Ctrl to start/stop"
+      button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Butler")
+      button.toolTip = "Butler"
     }
     let menu = NSMenu()
-    let hint = NSMenuItem(title: "Press Fn+Cmd or Fn+Ctrl to start/stop a task", action: nil, keyEquivalent: "")
-    hint.isEnabled = false
-    menu.addItem(hint)
+    let engine = NSMenuItem(title: "Butler: Setup Needed", action: nil, keyEquivalent: "")
+    engine.isEnabled = false
+    menu.addItem(engine)
+    engineMenuItem = engine
     menu.addItem(NSMenuItem.separator())
     let typeItem = NSMenuItem(title: "Type a task…", action: #selector(promptTextTask), keyEquivalent: "k")
     typeItem.target = self
@@ -65,7 +130,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(speakItem)
     speakMenuItem = speakItem
     menu.addItem(NSMenuItem.separator())
-    let quitItem = NSMenuItem(title: "Quit ButlerHUD", action: #selector(quitApp), keyEquivalent: "q")
+    for (title, action, shortcut) in [
+      ("Setup & API Key…", #selector(openSetup), ","),
+      ("Diagnostics & Logs…", #selector(openDiagnostics), "d"),
+      ("Restart Butler Engine", #selector(restartEngineFromMenu), ""),
+    ] {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
+      item.target = self
+      menu.addItem(item)
+    }
+    menu.addItem(NSMenuItem.separator())
+    let quitItem = NSMenuItem(title: "Quit Butler", action: #selector(quitApp), keyEquivalent: "q")
     quitItem.target = self
     menu.addItem(quitItem)
     item.menu = menu
@@ -73,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func promptTextTask() {
+    guard requireEngine() else { return }
     let alert = NSAlert()
     alert.messageText = "Send task to Butler"
     alert.informativeText = "Type a prompt (or hold Fn anywhere to speak)."
@@ -95,6 +171,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     speaker.enabled.toggle()
     if !speaker.enabled { speaker.stop() }
     speakMenuItem?.state = speaker.enabled ? .on : .off
+  }
+
+  @objc private func openSetup() {
+    guard !quitting else { return }
+    onboarding.show(settings: settings, daemon: daemonManager, permissionsChanged: { [weak self] in
+      self?.refreshHotkeys()
+    }, openDiagnostics: { [weak self] in self?.openDiagnostics() })
+  }
+
+  @objc private func openDiagnostics() {
+    guard !quitting else { return }
+    diagnostics.show(daemon: daemonManager, client: client, restart: { [weak self] in
+      await self?.restartEngine()
+    })
+  }
+
+  @objc private func restartEngineFromMenu() {
+    Task { await restartEngine() }
+  }
+
+  private func restartEngine() async {
+    guard daemonManager.status != .starting else { return }
+    state.takeOver()
+    _ = await daemonManager.restart(settings: settings)
   }
 
   @objc private func quitApp() {

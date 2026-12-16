@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { loadConfig } from "./config.js";
+import { defaultConfig, loadConfig } from "./config.js";
 import { findBrowserExecutable } from "./tools/browser.js";
 import { providerToolName, publicToolSpecs } from "./tools/registry.js";
 import { createProvider } from "./providers/index.js";
@@ -77,14 +77,15 @@ async function cliApproval(request: ApprovalRequest) {
 }
 
 async function commandServe(flags: Map<string, string | boolean>): Promise<void> {
-  const config = loadConfig();
+  const appManaged = flags.get("app-managed") === true;
+  const config = appManaged ? defaultConfig() : loadConfig();
   const portText = flagString(flags, "port");
   const host = flagString(flags, "host");
   if (portText) config.server.port = Number(portText);
   if (host) config.server.host = host;
   const handle = await startButlerServer(config);
   console.log(`Butler listening on http://${config.server.host}:${handle.port}`);
-  console.log(`Dashboard: http://${config.server.host}:${handle.port}/#token=${handle.token}`);
+  if (!appManaged) console.log(`Dashboard: http://${config.server.host}:${handle.port}/#token=${handle.token}`);
   console.log("Press Ctrl+C to stop.");
   const shutdown = async () => {
     await handle.close();

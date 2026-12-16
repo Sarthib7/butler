@@ -3,17 +3,7 @@ import Foundation
 import Speech
 
 func hudLog(_ message: String) {
-  let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
-  let path = "/tmp/butler-hud.log"
-  if let data = line.data(using: .utf8) {
-    if FileManager.default.fileExists(atPath: path), let handle = FileHandle(forWritingAtPath: path) {
-      handle.seekToEndOfFile()
-      handle.write(data)
-      try? handle.close()
-    } else {
-      FileManager.default.createFile(atPath: path, contents: data)
-    }
-  }
+  AppLogger.logHUD(message)
 }
 
 @MainActor
