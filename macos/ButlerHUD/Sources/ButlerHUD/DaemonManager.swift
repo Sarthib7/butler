@@ -28,6 +28,7 @@ final class DaemonManager {
   private(set) var resolvedNodePath: String?
   private(set) var resolvedNodeVersion: String?
   private(set) var resolvedRuntimePath: String?
+  private(set) var runningProvider: (provider: ButlerProvider, model: String)?
   let workspacePath = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Butler/workspace", isDirectory: true).path
   var baseURLString: String { endpoint.withLock { $0.url.absoluteString } }
@@ -127,8 +128,24 @@ final class DaemonManager {
       return false
     }
     let provider = settings.provider
-    let model = settings.model
-    guard let key = settings.loadAPIKey(for: provider) else {
+    let model = settings.effectiveModel
+    let baseURL: String?
+    switch provider {
+    case .openai: baseURL = settings.effectiveBaseURL
+    case .anthropic: baseURL = nil
+    case .custom:
+      guard let endpoint = CustomEndpoint(settings.effectiveBaseURL) else {
+        setError(SettingsError.invalidEndpoint.localizedDescription)
+        return false
+      }
+      baseURL = endpoint.baseURL
+    }
+    guard !model.isEmpty else {
+      setError(SettingsError.missingModel.localizedDescription)
+      return false
+    }
+    let key = settings.loadAPIKey(for: provider)
+    guard key != nil || !settings.requiresAPIKey else {
       setError("Save an API key in Setup to start Butler.")
       return false
     }
@@ -153,7 +170,7 @@ final class DaemonManager {
       return false
     }
     let local = ButlerEndpoint(url: ButlerEndpoint.localURL, token: token)
-    AppLogger.registerSecrets(token, key)
+    AppLogger.registerSecrets(token, key ?? "")
     let daemon = Process()
     daemon.executableURL = URL(fileURLWithPath: nodePath)
     daemon.arguments = [runtime.appendingPathComponent("dist/cli.js").path, "serve", "--port", "4777", "--host", "127.0.0.1", "--app-managed"]
@@ -162,6 +179,7 @@ final class DaemonManager {
     safe["PATH"] = path
     safe["BUTLER_TOKEN"] = token
     safe["BUTLER_PROVIDER_TYPE"] = provider.runtimeType
+    safe["BUTLER_PROVIDER_BASE_URL"] = baseURL
     safe["BUTLER_MODEL"] = model
     safe["BUTLER_PROVIDER_API_KEY_ENV"] = provider.apiKeyEnv
     safe[provider.apiKeyEnv] = key
@@ -183,6 +201,7 @@ final class DaemonManager {
         self.process = nil
         guard self.generation == start else { return }
         if self.status == .running(external: false) {
+          self.runningProvider = nil
           self.endpoint.withLock { $0 = ButlerEndpoint(url: ButlerEndpoint.localURL, token: "") }
           self.setError("Butler engine exited (\(code)).")
         }
@@ -204,6 +223,7 @@ final class DaemonManager {
     while generation == start && daemon.isRunning && ContinuousClock.now < deadline {
       if stream.isListening, await probe.health(), await probe.authenticated(), generation == start, daemon.isRunning {
         endpoint.withLock { $0 = local }
+        runningProvider = (provider, model)
         status = .running(external: false)
         return true
       }
@@ -226,6 +246,7 @@ final class DaemonManager {
     generation += 1
     if let process, process.isRunning { process.terminate() }
     endpoint.withLock { $0 = ButlerEndpoint(url: ButlerEndpoint.localURL, token: "") }
+    runningProvider = nil
     status = .stopped
   }
 

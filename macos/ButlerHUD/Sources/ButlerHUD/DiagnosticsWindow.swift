@@ -5,36 +5,62 @@ import SwiftUI
 final class DiagnosticsWindowController {
   private let window = ButlerUtilityWindow()
 
-  func show(daemon: DaemonManager, client: ButlerClient, restart: @escaping () async -> Void) {
-    window.show(title: "Butler Diagnostics & Logs", size: NSSize(width: 640, height: 520)) {
-      DiagnosticsView(daemon: daemon, client: client, restart: restart)
+  func show(settings: AppSettings, daemon: DaemonManager, client: ButlerClient, restart: @escaping () async -> Void) {
+    window.show(title: "Butler Diagnostics & Logs", size: NSSize(width: 700, height: 540)) {
+      DiagnosticsView(settings: settings, daemon: daemon, client: client, restart: restart)
+    }
+  }
+}
+
+private struct DiagnosticsMetric: View {
+  let title: String
+  let icon: String
+  let value: String
+  let detail: String
+  let color: Color
+
+  var body: some View {
+    GlassCard(inset: 11) {
+      VStack(alignment: .leading, spacing: 5) {
+        Label(title, systemImage: icon).font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(ButlerGlass.muted)
+        Text(value).font(.system(size: 13, weight: .semibold)).foregroundStyle(color).lineLimit(1)
+        Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(ButlerGlass.muted)
+          .lineLimit(1).truncationMode(.middle)
+      }
+      .help(detail)
+      .textSelection(.enabled)
     }
   }
 }
 
 private struct DiagnosticsStatus: View {
-  let daemon: DaemonManager
+  let status: DaemonManager.Status
   let permissions: Set<ButlerPermission>
+  let provider: String
+  let model: String
+  let runtimeVersion: String
+  let runtimePath: String
+
+  private var engine: (value: String, detail: String, color: Color) {
+    switch status {
+    case .running(let external): ("Connected", external ? "External engine" : "Local engine", ButlerGlass.emerald)
+    case .starting: ("Starting", "Waiting for health", ButlerGlass.cyan)
+    case .stopped: ("Stopped", "Engine is offline", ButlerGlass.amber)
+    case .error(let message): ("Engine error", message, ButlerGlass.rose)
+    }
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(daemon.status.label).font(.headline).lineLimit(2)
-      HStack {
-        ForEach(ButlerPermission.allCases) { permission in
-          let granted = permissions.contains(permission)
-          Label(permission.rawValue, systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
-            .foregroundStyle(granted ? .green : .orange)
-            .accessibilityValue(granted ? "Granted" : "Not granted")
-        }
-      }
-      Text("Node: \(daemon.resolvedNodeVersion ?? "Not resolved") \(daemon.resolvedNodePath ?? "")")
-      Text("Workspace: \(daemon.status == .running(external: true) ? "Managed by external engine" : daemon.workspacePath)")
+    let missing = ButlerPermission.allCases.filter { !permissions.contains($0) }
+    HStack(spacing: 8) {
+      DiagnosticsMetric(title: "Engine", icon: "bolt", value: engine.value, detail: engine.detail, color: engine.color)
+      DiagnosticsMetric(title: "Permissions", icon: "lock.shield", value: "\(permissions.count) of 3 granted",
+                        detail: missing.isEmpty ? "All enabled" : missing.map(\.rawValue).joined(separator: ", "),
+                        color: missing.isEmpty ? ButlerGlass.emerald : ButlerGlass.amber)
+      DiagnosticsMetric(title: "Provider / Model", icon: "cpu", value: provider, detail: model, color: ButlerGlass.violet)
+      DiagnosticsMetric(title: "Runtime", icon: "terminal", value: runtimeVersion, detail: runtimePath, color: ButlerGlass.cyan)
     }
-    .font(.callout)
-    .textSelection(.enabled)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(12)
-    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
   }
 }
 
@@ -46,6 +72,7 @@ private struct DiagnosticsView: View {
     var id: Self { self }
   }
 
+  let settings: AppSettings
   let daemon: DaemonManager
   let client: ButlerClient
   let restart: () async -> Void
@@ -53,36 +80,75 @@ private struct DiagnosticsView: View {
   @State private var permissions: Set<ButlerPermission> = []
   @State private var output = ""
   @State private var copied = false
+  @State private var folderError = false
+
+  private var external: Bool { daemon.status == .running(external: true) }
+  private var provider: String {
+    external ? "External" : (daemon.runningProvider?.provider ?? settings.provider).displayName
+  }
+  private var model: String {
+    if external { return "Managed externally" }
+    let value = daemon.runningProvider?.model ?? settings.effectiveModel
+    return value.isEmpty ? "Not configured" : AppLogger.scrubSecrets(value)
+  }
 
   var body: some View {
-    VStack(spacing: 12) {
-      DiagnosticsStatus(daemon: daemon, permissions: permissions)
-      Picker("Diagnostics", selection: $tab) {
-        ForEach(Tab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+    VStack(alignment: .leading, spacing: 11) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Diagnostics").font(.system(size: 24, weight: .semibold))
+        Text("Inspect Butler’s engine, permissions, and recent activity.")
+          .font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      ScrollView {
-        Text(output)
-          .font(.system(.caption, design: .monospaced))
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-          .padding(11)
+      DiagnosticsStatus(status: daemon.status, permissions: permissions, provider: provider, model: model,
+                        runtimeVersion: external ? "External" : daemon.resolvedNodeVersion.map { "Node \($0)" } ?? "Not resolved",
+                        runtimePath: external ? "Managed externally" : daemon.resolvedNodePath ?? "Node path unavailable")
+      GlassSegments(values: Tab.allCases, selection: $tab, title: \.rawValue)
+        .accessibilityLabel("Diagnostics tab")
+      VStack(spacing: 0) {
+        HStack {
+          Label(tab.rawValue, systemImage: tab == .tasks ? "list.bullet.rectangle" : "terminal")
+          Spacer()
+          Label("Live", systemImage: "circle.fill").foregroundStyle(ButlerGlass.emerald)
+        }
+        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        .foregroundStyle(ButlerGlass.muted)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        Divider().overlay(ButlerGlass.border)
+        ScrollView {
+          Text(verbatim: output)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.86))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(12)
+        }
+        .id(tab)
       }
-      .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+      .background(ButlerGlass.inset, in: RoundedRectangle(cornerRadius: 12))
+      .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(ButlerGlass.border, lineWidth: 1).allowsHitTesting(false) }
       HStack {
-        Button("Restart Daemon") { Task { await restart() } }
-          .disabled(daemon.status == .starting)
+        Button("Restart Engine", systemImage: "arrow.clockwise") { Task { await restart() } }
+          .disabled(daemon.status == .starting || external)
+          .help(external ? "The external engine cannot be restarted here." : "Restart the local Butler engine.")
         Button("Open Logs Folder") {
-          try? AppLogger.prepareDirectory()
-          NSWorkspace.shared.open(AppLogger.logsDirectoryURL)
+          do {
+            try AppLogger.prepareDirectory()
+            folderError = !NSWorkspace.shared.open(AppLogger.logsDirectoryURL)
+          } catch {
+            folderError = true
+          }
         }
         Spacer()
-        Button(copied ? "Copied!" : "Copy Debug Report", action: copyReport)
+        Button(copied ? "Copied" : "Copy Debug Report", systemImage: copied ? "checkmark" : "doc.on.doc",
+               action: copyReport)
       }
+      .buttonStyle(GlassButtonStyle())
     }
-    .padding(17)
-    .background(.regularMaterial)
+    .padding(.horizontal, 20)
+    .padding(.vertical, 16)
+    .background { GlassBackdrop() }
+    .alert("Could not open the logs folder", isPresented: $folderError) { Button("OK", role: .cancel) {} }
     .task(id: tab) {
       let selection = tab
       output = "Loading…"
@@ -132,8 +198,11 @@ private struct DiagnosticsView: View {
       - macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
       - Butler: \(version)
       - Engine: \(daemon.status.label)
+      - Provider: \(provider)
+      - Model: \(model)
       - Node: \(daemon.resolvedNodeVersion ?? "Not resolved") \(daemon.resolvedNodePath ?? "")
       - Runtime: \(daemon.resolvedRuntimePath ?? "Not resolved")
+      - Workspace: \(external ? "Managed externally" : daemon.workspacePath)
       \(permissions)
 
       ## Daemon Log

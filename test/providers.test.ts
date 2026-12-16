@@ -35,6 +35,24 @@ test("OpenAI-compatible provider normalizes tool calls", async () => {
   assert.equal(body.model, "m");
 });
 
+test("OpenAI-compatible requests preserve a custom base path, omit an absent key, and refuse redirects", async () => {
+  const provider = new OpenAiCompatibleProvider({
+    type: "openai-compatible",
+    baseUrl: "http://127.0.0.1:11434/v1/",
+    model: "llama3.3:70b",
+  });
+  await withFetch(async (url, init) => {
+    assert.equal(String(url), "http://127.0.0.1:11434/v1/chat/completions");
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).has("authorization"), false);
+    assert.equal(JSON.parse(String(init?.body)).model, "llama3.3:70b");
+    return new Response('{"choices":[{"message":{"content":"ready"}}]}', { status: 200 });
+  }, async () => {
+    const response = await provider.chat({ model: "llama3.3:70b", messages: [], tools: [] });
+    assert.equal(response.content, "ready");
+  });
+});
+
 test("Anthropic provider converts assistant tool_use and tool_result blocks", async () => {
   process.env.TEST_ANTHROPIC_KEY = "test-key";
   let body: Record<string, unknown> = {};

@@ -5,24 +5,91 @@ import Security
 enum ButlerProvider: String, CaseIterable, Identifiable {
   case openai
   case anthropic
+  case custom
 
   var id: Self { self }
-  var displayName: String { self == .openai ? "OpenAI" : "Anthropic" }
-  var apiKeyEnv: String { self == .openai ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY" }
-  var defaultModel: String { self == .openai ? "gpt-4.1" : "claude-sonnet-4-5" }
-  var runtimeType: String { self == .openai ? "openai-compatible" : "anthropic" }
+  var displayName: String {
+    switch self {
+    case .openai: "OpenAI"
+    case .anthropic: "Anthropic"
+    case .custom: "Custom"
+    }
+  }
+  var apiKeyEnv: String {
+    switch self {
+    case .openai: "OPENAI_API_KEY"
+    case .anthropic: "ANTHROPIC_API_KEY"
+    case .custom: "BUTLER_CUSTOM_API_KEY"
+    }
+  }
+  var defaultModel: String { recommendedModels.first ?? "" }
+  var defaultBaseURL: String {
+    switch self {
+    case .openai: "https://api.openai.com/v1"
+    case .anthropic: "https://api.anthropic.com"
+    case .custom: "https://openrouter.ai/api/v1"
+    }
+  }
+  var runtimeType: String { self == .anthropic ? "anthropic" : "openai-compatible" }
+  var recommendedModels: [String] {
+    switch self {
+    case .openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"]
+    case .anthropic: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
+    case .custom: []
+    }
+  }
+
+  func requiresAPIKey(at baseURL: String) -> Bool {
+    self != .custom || CustomEndpoint(baseURL)?.isLoopback != true
+  }
+}
+
+struct CustomEndpoint {
+  let baseURL: String
+  let origin: String
+  let isLoopback: Bool
+
+  init?(_ input: String) {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    let decoded = trimmed.removingPercentEncoding ?? trimmed
+    guard !trimmed.isEmpty, trimmed.utf8.count <= 2048, !trimmed.contains("\\"),
+          !trimmed.contains(where: \.isWhitespace), trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+          AppLogger.scrubSecrets(decoded) == decoded,
+          var parts = URLComponents(string: trimmed),
+          let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased(), !host.isEmpty,
+          parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+          parts.percentEncodedHost?.contains("%") == false,
+          parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+    let loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host)
+    guard scheme == "https" || (scheme == "http" && loopback) else { return nil }
+    parts.scheme = scheme
+    while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+    guard let url = parts.url else { return nil }
+    baseURL = url.absoluteString
+    origin = "\(scheme)://\(host):\(parts.port ?? (scheme == "https" ? 443 : 80))"
+    isLoopback = loopback
+  }
 }
 
 @MainActor
 @Observable
 final class AppSettings {
   private let defaults: UserDefaults
-  var provider: ButlerProvider {
+  private(set) var provider: ButlerProvider {
     didSet { defaults.set(provider.rawValue, forKey: "provider") }
   }
-  var model: String {
+  private(set) var model: String {
     didSet { defaults.set(model, forKey: "model") }
   }
+  private(set) var customBaseURL: String {
+    didSet { defaults.set(customBaseURL, forKey: "customBaseURL") }
+  }
+  var effectiveModel: String {
+    let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? provider.defaultModel : trimmed
+  }
+  var effectiveBaseURL: String { provider == .custom ? customBaseURL : provider.defaultBaseURL }
+  var requiresAPIKey: Bool { provider.requiresAPIKey(at: customBaseURL) }
   var onboardingCompleted: Bool {
     didSet { defaults.set(onboardingCompleted, forKey: "onboardingCompleted") }
   }
@@ -32,6 +99,7 @@ final class AppSettings {
     let provider = defaults.string(forKey: "provider").flatMap(ButlerProvider.init(rawValue:)) ?? .openai
     self.provider = provider
     model = defaults.string(forKey: "model") ?? provider.defaultModel
+    customBaseURL = defaults.string(forKey: "customBaseURL") ?? ButlerProvider.custom.defaultBaseURL
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
   }
 
@@ -43,12 +111,34 @@ final class AppSettings {
     ]
   }
 
-  func saveAPIKey(_ key: String, for provider: ButlerProvider) throws {
-    guard !key.isEmpty, key.utf8.count <= 4096, !key.contains(where: \.isWhitespace), !key.utf8.contains(0) else {
+  func saveConfiguration(provider: ButlerProvider, model: String, endpoint: String, key: String) throws {
+    let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !key.isEmpty { AppLogger.registerSecrets(key) }
+    let parsed = provider == .custom ? CustomEndpoint(endpoint) : nil
+    guard provider != .custom || parsed != nil else { throw SettingsError.invalidEndpoint }
+    let saved = loadAPIKey(for: provider, endpoint: endpoint)
+    guard AppLogger.scrubSecrets(model) == model, model.utf8.count <= 256,
+          model.rangeOfCharacter(from: .controlCharacters) == nil else { throw SettingsError.invalidModel }
+    guard provider != .custom || !model.isEmpty else { throw SettingsError.missingModel }
+    if !key.isEmpty { try saveAPIKey(key, for: provider, endpoint: endpoint) }
+    else if provider.requiresAPIKey(at: endpoint), saved == nil { throw SettingsError.missingKey }
+    if provider == .custom, let parsed { customBaseURL = parsed.baseURL }
+    self.provider = provider
+    self.model = model
+  }
+
+  func saveAPIKey(_ key: String, for provider: ButlerProvider, endpoint: String? = nil) throws {
+    guard !key.isEmpty, key.utf8.count <= 4096, !key.contains(where: \.isWhitespace),
+          key.rangeOfCharacter(from: .controlCharacters) == nil else {
       throw SettingsError.invalidKey
     }
     let query = query(for: provider)
-    let value = [kSecValueData as String: Data(key.utf8)]
+    var value = [kSecValueData as String: Data(key.utf8)]
+    if provider == .custom {
+      guard let address = CustomEndpoint(endpoint ?? customBaseURL) else { throw SettingsError.invalidEndpoint }
+      value[kSecAttrGeneric as String] = Data(address.origin.utf8)
+    }
     var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
     if status == errSecItemNotFound {
       status = SecItemAdd(query.merging(value) { _, value in value } as CFDictionary, nil)
@@ -57,19 +147,35 @@ final class AppSettings {
     AppLogger.registerSecrets(key)
   }
 
-  func loadAPIKey(for provider: ButlerProvider) -> String? {
+  func loadAPIKey(for provider: ButlerProvider, endpoint: String? = nil) -> String? {
     var request = query(for: provider)
     request[kSecReturnData as String] = true
     request[kSecMatchLimit as String] = kSecMatchLimitOne
+    let origin: String?
+    if provider == .custom {
+      guard let address = CustomEndpoint(endpoint ?? customBaseURL) else { return nil }
+      origin = address.origin
+      request[kSecReturnAttributes as String] = true
+    } else {
+      origin = nil
+    }
     var item: CFTypeRef?
-    guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
-          let data = item as? Data, let key = String(data: data, encoding: .utf8), !key.isEmpty else { return nil }
+    guard SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess else { return nil }
+    let data: Data?
+    if let origin {
+      guard let attributes = item as? [String: Any],
+            attributes[kSecAttrGeneric as String] as? Data == Data(origin.utf8) else { return nil }
+      data = attributes[kSecValueData as String] as? Data
+    } else {
+      data = item as? Data
+    }
+    guard let data, let key = String(data: data, encoding: .utf8), !key.isEmpty else { return nil }
     AppLogger.registerSecrets(key)
     return key
   }
 
-  func hasAPIKey(for provider: ButlerProvider) -> Bool {
-    loadAPIKey(for: provider) != nil
+  func hasAPIKey(for provider: ButlerProvider, endpoint: String? = nil) -> Bool {
+    loadAPIKey(for: provider, endpoint: endpoint) != nil
   }
 
   func deleteAPIKey(for provider: ButlerProvider) throws {
@@ -114,11 +220,19 @@ final class AppSettings {
 
 enum SettingsError: LocalizedError {
   case invalidKey
+  case missingKey
+  case invalidEndpoint
+  case invalidModel
+  case missingModel
   case keychain(OSStatus)
 
   var errorDescription: String? {
     switch self {
     case .invalidKey: return "Enter an API key without spaces."
+    case .missingKey: return "Add an API key for this provider or endpoint."
+    case .invalidEndpoint: return "Enter an HTTPS URL or a loopback HTTP URL without credentials, a query, or a fragment."
+    case .invalidModel: return "Enter a model ID without secrets or control characters."
+    case .missingModel: return "Enter a model ID for this endpoint."
     case .keychain(let status): return "Keychain returned error \(status)."
     }
   }
