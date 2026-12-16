@@ -48,7 +48,7 @@ async function runButlerAx(args: string[], context: DesktopExecContext, timeoutM
 const MAX_MOUSE_COORDINATE = 100_000;
 const MAX_MOUSE_DURATION_MS = 5_000;
 const DEFAULT_MOUSE_DURATION_MS = 250;
-const DEFAULT_AX_PRESS_DURATION_MS = 180;
+const DEFAULT_AX_PRESS_DURATION_MS = 260;
 
 const MOUSE_JXA_LINES = [
   "ObjC.import(\"CoreGraphics\")",

@@ -5,7 +5,7 @@ import Foundation
 import IOKit.hid
 
 struct UIElementOut: Encodable {
-  let ref: String
+  var ref = ""
   let role: String
   let label: String
   let x: Int
@@ -91,8 +91,10 @@ func asAXElement(_ value: CFTypeRef?) -> AXUIElement? {
   return (value as! AXUIElement)
 }
 
-func axChildren(_ element: AXUIElement, deadline: CFAbsoluteTime? = nil) -> [AXUIElement] {
-  return (copyAttr(element, kAXChildrenAttribute, deadline: deadline) as? [AnyObject] ?? []).compactMap { asAXElement($0) }
+func axChildren(_ element: AXUIElement, deadline: CFAbsoluteTime? = nil, limit: Int = .max) -> [AXUIElement] {
+  guard limit > 0 else { return [] }
+  return (copyAttr(element, kAXChildrenAttribute, deadline: deadline) as? [AnyObject] ?? [])
+    .prefix(limit).compactMap { asAXElement($0) }
 }
 
 func stringAttr(_ el: AXUIElement, _ attr: String, deadline: CFAbsoluteTime? = nil) -> String {
@@ -137,8 +139,11 @@ func insideActiveDisplay(_ point: CGPoint) -> Bool {
   return false
 }
 
-func postMouseMoved(_ point: CGPoint) {
+func postMouseMoved(_ point: CGPoint, from previous: CGPoint) {
+  CGWarpMouseCursorPosition(point)
   if let ev = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+    ev.setIntegerValueField(.mouseEventDeltaX, value: Int64(point.x - previous.x))
+    ev.setIntegerValueField(.mouseEventDeltaY, value: Int64(point.y - previous.y))
     ev.post(tap: .cghidEventTap)
   }
 }
@@ -147,16 +152,24 @@ func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CG
   requirePostAccess()
   guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
   let start = cursorPosition()
-  let steps = max(1, min(600, durationMs / 8))
-  for step in 1...steps {
-    let t = Double(step) / Double(steps)
-    let ratio = 1 - pow(1 - t, 3)
+  let duration = Double(min(5000, max(0, durationMs))) / 1000
+  let interval = 0.008
+  let startedAt = ProcessInfo.processInfo.systemUptime
+  var elapsed = 0.0
+  var tick = 1.0
+  var previous = start
+  repeat {
+    let next = min(duration, tick * interval)
+    let wait = startedAt + next - ProcessInfo.processInfo.systemUptime
+    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+    elapsed = min(duration, max(next, ProcessInfo.processInfo.systemUptime - startedAt))
+    let t = duration == 0 ? 1 : elapsed / duration
+    let ratio = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
     let pt = CGPoint(x: start.x + (target.x - start.x) * ratio, y: start.y + (target.y - start.y) * ratio)
-    postMouseMoved(pt)
-    if step < steps {
-      Thread.sleep(forTimeInterval: 0.008)
-    }
-  }
+    postMouseMoved(pt, from: previous)
+    previous = pt
+    tick = max(tick + 1, floor(elapsed / interval) + 1)
+  } while elapsed < duration
   Thread.sleep(forTimeInterval: 0.025)
   return (start, cursorPosition())
 }
@@ -184,44 +197,79 @@ func collectElements(maxItems: Int) -> (app: String, window: String, elements: [
     ?? asAXElement(copyAttr(appEl, kAXMainWindowAttribute, deadline: deadline))
   let windowTitle = windowEl.map { stringAttr($0, kAXTitleAttribute, deadline: deadline) } ?? ""
 
-  var results: [(AXUIElement, UIElementOut)] = []
-  var visited = 0
-  let maxVisit = 650
+  typealias Node = (element: AXUIElement, depth: Int)
+  let bundleID = front.bundleIdentifier?.lowercased() ?? ""
+  let pageFirst = ["com.brave.browser", "com.google.chrome", "com.apple.safari"].contains { bundleID.hasPrefix($0) }
+  let maxVisit = 2500
+  var windowQueue: [Node] = windowEl.map { [($0, 0)] } ?? []
+  var pageQueue: [Node] = []
+  var windowIndex = 0
+  var pageIndex = 0
+  var windowResults: [(AXUIElement, UIElementOut)] = []
+  var pageResults: [(AXUIElement, UIElementOut)] = []
 
-  func walk(_ el: AXUIElement, _ depth: Int) {
-    if results.count >= maxItems || visited >= maxVisit || depth > 8 || CFAbsoluteTimeGetCurrent() >= deadline { return }
-    visited += 1
+  while windowIndex + pageIndex < maxVisit,
+        (pageFirst ? pageResults.count : windowResults.count) < maxItems,
+        CFAbsoluteTimeGetCurrent() < deadline {
+    let onPage = pageIndex < pageQueue.count
+    let node: Node
+    if onPage {
+      node = pageQueue[pageIndex]
+      pageIndex += 1
+    } else if windowIndex < windowQueue.count {
+      node = windowQueue[windowIndex]
+      windowIndex += 1
+    } else {
+      break
+    }
+
+    let (el, depth) = node
     let role = stringAttr(el, kAXRoleAttribute, deadline: deadline)
-    if role == kAXSecureTextFieldSubrole || stringAttr(el, kAXSubroleAttribute, deadline: deadline) == kAXSecureTextFieldSubrole { return }
-    if interactiveRoles.contains(role),
+    if role == kAXSecureTextFieldSubrole || stringAttr(el, kAXSubroleAttribute, deadline: deadline) == kAXSecureTextFieldSubrole { continue }
+    let usePageResult = pageFirst && onPage
+    if (usePageResult || windowResults.count < maxItems),
+       interactiveRoles.contains(role),
        let pos = pointAttr(el, kAXPositionAttribute, deadline: deadline),
        let size = sizeAttr(el, kAXSizeAttribute, deadline: deadline),
-       size.width > 2 && size.height > 2 {
+       size.width > 2 && size.height > 2,
+       let x = Int(exactly: (pos.x + size.width / 2).rounded()),
+       let y = Int(exactly: (pos.y + size.height / 2).rounded()),
+       let width = Int(exactly: size.width.rounded()),
+       let height = Int(exactly: size.height.rounded()) {
       let rawLabel = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
         .lazy.map { stringAttr(el, $0, deadline: deadline) }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-      guard CFAbsoluteTimeGetCurrent() < deadline else { return }
+      guard CFAbsoluteTimeGetCurrent() < deadline else { break }
       let label = String(rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-      let ref = "@e\(results.count + 1)"
       let item = UIElementOut(
-        ref: ref,
         role: role.replacingOccurrences(of: "AX", with: ""),
         label: label,
-        x: Int((pos.x + size.width / 2).rounded()),
-        y: Int((pos.y + size.height / 2).rounded()),
-        w: Int(size.width.rounded()),
-        h: Int(size.height.rounded())
+        x: x,
+        y: y,
+        w: width,
+        h: height
       )
-      results.append((el, item))
+      if usePageResult {
+        pageResults.append((el, item))
+      } else {
+        windowResults.append((el, item))
+      }
     }
-    if results.count >= maxItems || visited >= maxVisit { return }
-    for child in axChildren(el, deadline: deadline) {
-      if results.count >= maxItems || visited >= maxVisit || CFAbsoluteTimeGetCurrent() >= deadline { break }
-      walk(child, depth + 1)
+    if depth < 20, (pageFirst ? pageResults.count : windowResults.count) < maxItems {
+      if onPage || role == "AXWebArea" {
+        pageQueue.append(contentsOf: axChildren(el, deadline: deadline, limit: maxVisit - pageQueue.count)
+          .map { ($0, depth + 1) })
+      } else {
+        windowQueue.append(contentsOf: axChildren(el, deadline: deadline, limit: maxVisit - windowQueue.count)
+          .map { ($0, depth + 1) })
+      }
     }
   }
 
-  if let windowEl {
-    walk(windowEl, 0)
+  let results = (pageResults + windowResults).prefix(maxItems).enumerated().map { index, entry in
+    let (element, item) = entry
+    var metadata = item
+    metadata.ref = "@e\(index + 1)"
+    return (element, metadata)
   }
   return (front.localizedName ?? "unknown", windowTitle, results)
 }
@@ -366,7 +414,7 @@ case "press":
   guard rawRef.hasPrefix("@e"), let index = Int(rawRef.dropFirst(2)), index >= 1, rawRef == "@e\(index)" else {
     fail("invalid element ref: \(rawRef)")
   }
-  let dur = args.count >= 3 ? (Int(args[2]) ?? 180) : 180
+  let dur = args.count >= 3 ? (Int(args[2]) ?? 260) : 260
   let collected = collectElements(maxItems: max(index, 40))
   let stale = "stale element ref @e\(index): UI changed; run desktop.ui_tree again"
   guard index <= collected.elements.count else {
