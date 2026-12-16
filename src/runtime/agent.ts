@@ -2,6 +2,7 @@ import { capText, type JsonObject } from "../core/canonical.js";
 import type { ChatMessage, ChatProvider, ProviderToolCall } from "../providers/types.js";
 import { canonicalToolName, providerToolName, publicToolSpecs } from "../tools/registry.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
+import { matchInstantCommand } from "./instant.js";
 
 const SYSTEM_PROMPT = `You are Butler, a local computer-use coordination agent.
 
@@ -69,6 +70,24 @@ export class AgentRunner {
     let completedSteps = 0;
 
     try {
+      const instant = matchInstantCommand(prompt);
+      if (instant) {
+        if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
+        completedSteps = 1;
+        const action = await actionRunner.executeToolCall(instant.tool, instant.args);
+        this.actions.push(action);
+        this.options.onAction?.(action);
+        status = action.status === "executed" ? "completed" : "failed";
+        finalText = action.status === "executed" ? instant.summary : action.output || "Action did not complete.";
+        return {
+          taskId: this.options.taskId,
+          status,
+          finalText,
+          steps: completedSteps,
+          actions: this.actions,
+          ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
+        };
+      }
       for (let step = 1; step <= maxSteps; step += 1) {
         if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
         completedSteps = step;
