@@ -354,3 +354,38 @@ test("stopping a service task cancels a running shell action", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("stopping ActionRunner during async readback does not leave a phantom approval", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "butler-stop-race-"));
+  const broker = new ApprovalBroker();
+  let releaseReadback: (() => void) | undefined;
+  const slowTool = {
+    name: "custom.slow",
+    description: "slow readback test tool",
+    tier: "T2" as const,
+    schema: { type: "object", additionalProperties: false, properties: {} },
+    validate: () => {},
+    readback: () => new Promise<string>((resolve) => {
+      releaseReadback = () => resolve("slow action");
+    }),
+    execute: async () => ({ content: "ran" }),
+  };
+  const runner = new ActionRunner({
+    workspace: assertWorkspace(dir),
+    broker,
+    transcriptPath: path.join(dir, "race.jsonl"),
+    extraTools: [slowTool],
+    taskId: "race-task",
+  });
+  try {
+    const call = runner.executeToolCall("custom.slow", {});
+    await waitFor(() => releaseReadback);
+    await runner.stop();
+    releaseReadback?.();
+    await assert.rejects(call, /task stopped/);
+    assert.deepEqual(broker.list(), []);
+  } finally {
+    await runner.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

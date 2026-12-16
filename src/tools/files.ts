@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
@@ -38,15 +38,28 @@ export const fsReadTool: ToolDefinition = {
   async execute(args, context): Promise<ToolResult> {
     const pathname = resolveInsideWorkspace(context.workspace, requiredPath(args));
     const maxBytes = optionalNumber(args, "maxBytes") ?? 16_384;
-    const buffer = readFileSync(pathname);
-    const truncated = buffer.byteLength > maxBytes;
-    const text = buffer.subarray(0, maxBytes).toString("utf8");
+    const totalBytes = statSync(pathname).size;
+    const toRead = Math.min(totalBytes, maxBytes);
+    const buffer = Buffer.allocUnsafe(toRead);
+    const fd = openSync(pathname, "r");
+    let offset = 0;
+    try {
+      while (offset < toRead) {
+        const bytesRead = readSync(fd, buffer, offset, toRead - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const truncated = totalBytes > maxBytes;
+    const text = buffer.subarray(0, offset).toString("utf8");
     return {
       content: text,
       untrusted: true,
       data: {
         path: relativeInsideWorkspace(context.workspace, pathname),
-        bytes: buffer.byteLength,
+        bytes: totalBytes,
         truncated,
       },
     };

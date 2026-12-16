@@ -133,6 +133,7 @@ export class ActionRunner {
       readback: await tool.readback(args, this.context),
       ...(target ? { target } : {}),
     };
+    if (this.stopped || this.options.signal?.aborted) throw new Error("task stopped");
     const digest = proposalDigest(proposal);
     const tier = effectiveTier(proposal);
     const allEffects: Effect[] = [];

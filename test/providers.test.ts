@@ -104,3 +104,28 @@ test("provider errors redact an echoed API key before truncating the response", 
     }
   });
 });
+
+test("Anthropic provider refuses HTTP redirects so x-api-key cannot leak", async (t) => {
+  process.env.TEST_ANTHROPIC_REDIRECT_KEY = "sk-ant-fixture";
+  t.after(() => { delete process.env.TEST_ANTHROPIC_REDIRECT_KEY; });
+  let seenRedirect: RequestRedirect | undefined;
+  await withFetch(
+    async (_input, init) => {
+      seenRedirect = init?.redirect;
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+    async () => {
+      const provider = new AnthropicProvider({
+        type: "anthropic",
+        baseUrl: "http://local/v1",
+        model: "m",
+        apiKeyEnv: "TEST_ANTHROPIC_REDIRECT_KEY",
+      });
+      await provider.chat({ model: "m", messages: [], tools: [] });
+    },
+  );
+  assert.equal(seenRedirect, "error");
+});

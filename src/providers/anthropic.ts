@@ -47,6 +47,7 @@ export class AnthropicProvider implements ChatProvider {
     const converted = anthropicMessages(request.messages);
     const response = await fetch(`${baseUrl}/messages`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         "x-api-key": apiKey,
