@@ -169,8 +169,10 @@ private struct DiagnosticsView: View {
     permissions = ButlerPermission.grantedPermissions()
     let text: String
     switch selection {
-    case .daemon: text = AppLogger.tail(AppLogger.daemonLogURL, maxLines: 180)
-    case .hud: text = AppLogger.tail(AppLogger.hudLogURL, maxLines: 180)
+    case .daemon:
+      text = await Task.detached(priority: .utility) { AppLogger.tail(AppLogger.daemonLogURL, maxLines: 180) }.value
+    case .hud:
+      text = await Task.detached(priority: .utility) { AppLogger.tail(AppLogger.hudLogURL, maxLines: 180) }.value
     case .tasks:
       do {
         let tasks = try await client.listTasks()

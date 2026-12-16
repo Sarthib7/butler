@@ -219,7 +219,7 @@ final class DaemonManager {
       return false
     }
     let probe = ButlerClient { local }
-    let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
     while generation == start && daemon.isRunning && ContinuousClock.now < deadline {
       if stream.isListening, await probe.health(), await probe.authenticated(), generation == start, daemon.isRunning {
         endpoint.withLock { $0 = local }
@@ -254,6 +254,13 @@ final class DaemonManager {
     let deadline = ContinuousClock.now.advanced(by: .seconds(2))
     while process?.isRunning == true && ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(50))
+    }
+    if let proc = process, proc.isRunning {
+      kill(proc.processIdentifier, SIGKILL)
+      let killDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+      while proc.isRunning && ContinuousClock.now < killDeadline {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
     }
     return process?.isRunning != true
   }

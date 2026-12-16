@@ -34,10 +34,17 @@ enum AppLogger {
 
   static func tail(_ file: URL, maxLines: Int) -> String {
     guard maxLines > 0 else { return "" }
+    let tailWindow: UInt64 = 128 * 1024
     return queue.sync {
       guard let handle = try? FileHandle(forReadingFrom: file) else { return "" }
       defer { try? handle.close() }
-      guard let bytes = try? handle.read(upToCount: maxBytes) else { return "" }
+      let fileSize = (try? handle.seekToEnd()) ?? 0
+      if fileSize > tailWindow {
+        try? handle.seek(toOffset: fileSize - tailWindow)
+      } else {
+        try? handle.seek(toOffset: 0)
+      }
+      guard let bytes = try? handle.read(upToCount: Int(tailWindow)) else { return "" }
       return scrubSecrets(String(decoding: bytes, as: UTF8.self))
         .split(whereSeparator: \.isNewline).suffix(maxLines).joined(separator: "\n")
     }
@@ -55,7 +62,7 @@ enum AppLogger {
 
   private static func append(_ message: String, to file: URL) {
     let safe = scrubSecrets(message)
-    queue.sync {
+    queue.async {
       let bytes = Data("[\(Date.now.ISO8601Format())] \(safe.prefix(64 * 1024))\n".utf8)
       let fm = FileManager.default
       do {

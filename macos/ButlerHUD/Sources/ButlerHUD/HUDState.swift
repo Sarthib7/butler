@@ -224,6 +224,7 @@ final class HUDState {
   private func startPolling(taskId: String) {
     pollTask?.cancel()
     pollTask = Task { [weak self] in
+      var consecutiveErrors = 0
       while !Task.isCancelled {
         guard let self else { break }
         try? await Task.sleep(for: .milliseconds(350))
@@ -233,6 +234,7 @@ final class HUDState {
           async let fetchedApprovals = client.listApprovals()
           let task = try await fetchedTask
           let approvals = (try? await fetchedApprovals) ?? []
+          consecutiveErrors = 0
           activeTask = task
 
           if let approval = approvals.first(where: { $0.taskId == taskId || $0.taskId == nil }) {
@@ -249,9 +251,9 @@ final class HUDState {
             }
             if isNewApproval {
               if approval.tier == "T3" {
-                speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
+                speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.", maxWords: 24)
               } else {
-                speakWithMicClosed("Approval needed: \(approval.readback). Say approve or decline.") { state in
+                speakWithMicClosed("Approval needed: \(approval.readback). Say approve or decline.", maxWords: 24) { state in
                   state.listenForVoiceApproval(digest: approval.digest)
                 }
               }
@@ -283,9 +285,13 @@ final class HUDState {
             }
           }
         } catch {
-          onCursorBadgeChanged?(false, "")
-          showError(error.localizedDescription)
-          break
+          consecutiveErrors += 1
+          if consecutiveErrors >= 3 {
+            onCursorBadgeChanged?(false, "")
+            showError(error.localizedDescription)
+            break
+          }
+          try? await Task.sleep(for: .seconds(1))
         }
       }
     }
@@ -316,28 +322,33 @@ final class HUDState {
     )
   }
 
-  private static func parseVoiceApproval(_ text: String) -> Bool? {
-    let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    if lower.isEmpty { return nil }
-    let declineWords = ["decline", "deny", "reject", "cancel", "stop", "nope", "no ", "don't", "do not"]
-    if lower == "no" || declineWords.contains(where: { lower.contains($0) }) {
+  static func parseVoiceApproval(_ text: String) -> Bool? {
+    let words = text.lowercased()
+      .split { !$0.isLetter && $0 != "'" }
+      .map(String.init)
+    if words.isEmpty { return nil }
+    let joined = words.joined(separator: " ")
+    let declineSingle: Set<String> = ["decline", "deny", "reject", "cancel", "stop", "nope", "no", "don't"]
+    let declinePhrases = ["do not"]
+    if words.contains(where: { declineSingle.contains($0) }) || declinePhrases.contains(where: { joined.contains($0) }) {
       return false
     }
-    let approveWords = ["approve", "approved", "okay", "ok", "yes", "yeah", "yep", "sure", "go ahead", "do it", "confirm", "allow"]
-    if approveWords.contains(where: { lower.contains($0) }) {
+    let approveSingle: Set<String> = ["approve", "approved", "okay", "ok", "yes", "yeah", "yep", "sure", "confirm", "allow"]
+    let approvePhrases = ["go ahead", "do it"]
+    if words.contains(where: { approveSingle.contains($0) }) || approvePhrases.contains(where: { joined.contains($0) }) {
       return true
     }
     return nil
   }
 
-  private func speakWithMicClosed(_ message: String, resume: ((HUDState) -> Void)? = nil) {
+  private func speakWithMicClosed(_ message: String, maxWords: Int = 5, resume: ((HUDState) -> Void)? = nil) {
     resumeListeningTask?.cancel()
     _ = voice.stop()
     guard let resume else {
-      speaker.speak(message)
+      speaker.speak(message, maxWords: maxWords)
       return
     }
-    speaker.speak(message) { [weak self] in
+    speaker.speak(message, maxWords: maxWords) { [weak self] in
       self?.resumeListeningTask = Task { @MainActor [weak self] in
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, let self, self.inConversation else { return }

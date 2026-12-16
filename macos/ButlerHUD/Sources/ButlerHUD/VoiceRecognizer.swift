@@ -85,9 +85,13 @@ final class VoiceRecognizer {
       return
     }
 
+    var lastLevelAt: CFAbsoluteTime = 0
     inputNode.removeTap(onBus: 0)
     inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
       request.append(buffer)
+      let now = CFAbsoluteTimeGetCurrent()
+      if now - lastLevelAt < 0.05 { return }
+      lastLevelAt = now
       let level = Self.rmsLevel(buffer: buffer)
       Task { @MainActor [weak self] in
         guard let self, self.isListening, self.sessionGeneration == gen else { return }
@@ -118,7 +122,7 @@ final class VoiceRecognizer {
         guard let self, self.isListening, self.sessionGeneration == gen, let lastChange = self.lastSpeechChangeAt else { return }
         let trimmed = self.latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         let wordCount = trimmed.split(separator: " ").count
-        let neededPause = wordCount <= 2 ? max(silenceSeconds, 2.8) : silenceSeconds
+        let neededPause = wordCount <= 2 ? max(silenceSeconds, 1.1) : silenceSeconds
         if !trimmed.isEmpty && Date().timeIntervalSince(lastChange) >= neededPause {
           hudLog("silence trigger: \(trimmed)")
           let spoken = self.stop()

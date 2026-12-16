@@ -12,12 +12,12 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     synthesizer.delegate = self
   }
 
-  func speak(_ rawText: String, onFinished: (@MainActor () -> Void)? = nil) {
+  func speak(_ rawText: String, maxWords: Int = 5, onFinished: (@MainActor () -> Void)? = nil) {
     guard enabled else {
       onFinished?()
       return
     }
-    let text = Self.cleanForSpeech(rawText)
+    let text = Self.cleanForSpeech(rawText, maxWords: maxWords)
     guard !text.isEmpty else {
       onFinished?()
       return
@@ -55,7 +55,7 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
   }
 
-  private static func cleanForSpeech(_ text: String) -> String {
+  static func cleanForSpeech(_ text: String, maxWords: Int = 5) -> String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.contains("401") && trimmed.lowercased().contains("auth") {
       return "Butler could not authenticate with the model provider. Check your API key."
@@ -67,8 +67,8 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
       .replacingOccurrences(of: "[`*#_]", with: "", options: .regularExpression)
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
     let words = singleLine.split(separator: " ")
-    if words.count > 5 {
-      return words.prefix(5).joined(separator: " ")
+    if maxWords > 0 && words.count > maxWords {
+      return words.prefix(maxWords).joined(separator: " ")
     }
     return singleLine
   }
