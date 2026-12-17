@@ -258,15 +258,12 @@ final class CursorReticleNSView: NSView {
     layer = root
     wantsLayer = true
 
-    configureRing(outer, size: 28, color: cyan, width: 1.6)
-    outer.lineDashPattern = [5, 3]
-    outer.shadowColor = cyan
-    outer.shadowRadius = 3
-    outer.shadowOpacity = 0.8
+    let pearl = NSColor(white: 1.0, alpha: 0.72).cgColor
+    configureRing(outer, size: 26, color: pearl, width: 1.2)
+    outer.lineDashPattern = [6, 3]
     root.addSublayer(outer)
 
-    configureRing(inner, size: 18, color: NSColor(srgbRed: 0.82, green: 0.32, blue: 1, alpha: 1).cgColor, width: 1)
-    inner.lineDashPattern = [1, 2]
+    configureRing(inner, size: 16, color: NSColor(white: 1.0, alpha: 0.24).cgColor, width: 0.9)
     root.addSublayer(inner)
 
     let ticks = CAShapeLayer()
@@ -299,10 +296,10 @@ final class CursorReticleNSView: NSView {
     ripple.opacity = 0
     root.addSublayer(ripple)
 
-    chip.backgroundColor = NSColor(srgbRed: 0.05, green: 0.06, blue: 0.10, alpha: 0.93).cgColor
-    chip.borderColor = cyan.copy(alpha: 0.64)
+    chip.backgroundColor = NSColor(srgbRed: 0.075, green: 0.082, blue: 0.098, alpha: 0.95).cgColor
+    chip.borderColor = NSColor(white: 1.0, alpha: 0.18).cgColor
     chip.borderWidth = 0.8
-    chip.cornerRadius = 9
+    chip.cornerRadius = 8
     root.addSublayer(chip)
     text.alignmentMode = .center
     text.truncationMode = .end

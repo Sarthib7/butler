@@ -6,7 +6,7 @@ final class DiagnosticsWindowController {
   private let window = ButlerUtilityWindow()
 
   func show(settings: AppSettings, daemon: DaemonManager, client: ButlerClient, restart: @escaping () async -> Void) {
-    window.show(title: "Butler Diagnostics & Logs", size: NSSize(width: 700, height: 540)) {
+    window.show(title: "Butler Diagnostics & Logs", size: NSSize(width: 620, height: 470)) {
       DiagnosticsView(settings: settings, daemon: daemon, client: client, restart: restart)
     }
   }
@@ -95,9 +95,9 @@ private struct DiagnosticsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack(spacing: 12) {
-        ButlerBrandBadge(size: 40)
+        ButlerBrandBadge(size: 34)
         VStack(alignment: .leading, spacing: 4) {
-          Text("Diagnostics").font(.system(size: 24, weight: .semibold))
+          Text("Diagnostics").font(.system(size: 19, weight: .semibold))
           Text("Inspect Butler’s engine, permissions, and recent activity.")
             .font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
         }
