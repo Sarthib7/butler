@@ -8,7 +8,7 @@
 
 Speak or type a task. Butler operates your macOS apps, browser, workspace files, shell, and local MCP tools through one deterministic safety kernel.
 
-[![Release v0.1.6](https://img.shields.io/badge/release-v0.1.6-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.6)
+[![Release v0.1.7](https://img.shields.io/badge/release-v0.1.7-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.7)
 [![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-a78bfa?style=flat-square)](#download-for-macos)
 [![Node 24+](https://img.shields.io/badge/node-24%2B%20(bundled)-34d399?style=flat-square)](#build-and-package-from-source)
 [![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-60a5fa?style=flat-square)](#architecture)
@@ -31,11 +31,11 @@ Speak or type a task. Butler operates your macOS apps, browser, workspace files,
 
 | Artifact | Platform | Size | Checksum |
 |---|---|---:|---|
-| [`Butler-0.1.6-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.6/Butler-0.1.6-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.6/SHA256SUMS.txt) |
+| [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/SHA256SUMS.txt) |
 
 ### Install in 60 seconds
 
-1. Download [`Butler-0.1.6-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
+1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
 2. Open the disk image and drag `Butler.app` into `Applications`.
 3. Launch Butler. If macOS warns on first open (not yet Apple-notarized), right-click `Butler.app` and select Open, or run: 
 ```bash
@@ -50,8 +50,8 @@ xattr -dr com.apple.quarantine /Applications/Butler.app
 Verify your download checksum (optional):
 
 ```bash
-shasum -a 256 Butler-0.1.6-macos.dmg
-# Expected: ee37b136f5ed1750269a6639332b6de97058a959cfca2838d64c163347ba4dc3
+shasum -a 256 Butler-0.1.7-macos.dmg
+# Expected: 2c66a3c099c7abe6c576cbb016121015407631cde7511a581fe1fc2072b3ce06
 ```
 
 ## Screenshots
@@ -248,11 +248,11 @@ npm test
 # Run real headless browser integration tests
 BUTLER_BROWSER_TEST=1 npm test
 
-# Build and package Butler.app + Butler-0.1.6-macos.dmg into dist-release/
+# Build and package Butler.app + Butler-0.1.7-macos.dmg into dist-release/
 ./macos/ButlerHUD/package-release.sh
 ```
 
-`package-release.sh` compiles TypeScript, compiles `macos/ButlerAX/butler-ax.swift`, builds `ButlerHUD` in release mode, bundles a standalone Node.js 24 binary, signs the bundle (ad-hoc by default, or set `CODESIGN_IDENTITY`), and writes `dist-release/Butler.app` and `dist-release/Butler-0.1.6-macos.dmg`.
+`package-release.sh` compiles TypeScript, compiles `macos/ButlerAX/butler-ax.swift`, builds `ButlerHUD` in release mode, bundles a standalone Node.js 24 binary, signs the bundle (ad-hoc by default, or set `CODESIGN_IDENTITY`), and writes `dist-release/Butler.app` and `dist-release/Butler-0.1.7-macos.dmg`.
 
 ## Repository layout
 
@@ -267,7 +267,7 @@ BUTLER_BROWSER_TEST=1 npm test
 
 ## Current limits
 
-- `Butler-0.1.6-macos.dmg` targets Apple Silicon (`arm64`) and is signed with Developer ID (`RVHT8L35VM`) so macOS permissions persist across updates.
+- `Butler-0.1.7-macos.dmg` targets Apple Silicon (`arm64`) and is signed with Developer ID (`RVHT8L35VM`) so macOS permissions persist across updates.
 - Workspace containment is a policy layer, not an OS sandbox.
 - Shell classification is conservative and taint detection is heuristic.
 - Browser network checks do not intercept WebSocket traffic and cannot prevent all DNS rebinding races.

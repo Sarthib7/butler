@@ -106,7 +106,7 @@ final class OnboardingWindowController {
 
   func show(settings: AppSettings, daemon: DaemonManager, permissionsChanged: @escaping () -> Void,
             openDiagnostics: @escaping () -> Void) {
-    window.show(title: "Butler Setup", size: NSSize(width: 520, height: 620)) {
+    window.show(title: "Butler Setup", size: NSSize(width: 440, height: 510)) {
       OnboardingForm(settings: settings, daemon: daemon, permissionsChanged: permissionsChanged,
                      openDiagnostics: openDiagnostics, close: { [weak self] in self?.window.close() })
     }
@@ -118,9 +118,9 @@ private struct SetupHeader: View {
 
   var body: some View {
     HStack(spacing: 14) {
-      ButlerBrandBadge(size: 46)
+      ButlerBrandBadge(size: 38)
       VStack(alignment: .leading, spacing: 4) {
-        Text("Butler").font(.system(size: 24, weight: .semibold))
+        Text("Butler").font(.system(size: 19, weight: .semibold))
         Text("Local voice computer-use for macOS").font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
       }
       Spacer(minLength: 8)
@@ -146,10 +146,10 @@ private struct SetupPermissions: View {
         ForEach(ButlerPermission.allCases) { permission in
           HStack(spacing: 10) {
             Image(systemName: permission.icon)
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(ButlerGlass.cyan)
-              .frame(width: 30, height: 30)
-              .background(ButlerGlass.cyan.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(Color.white.opacity(0.78))
+              .frame(width: 26, height: 26)
+              .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
               .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
               Text(permission.rawValue).font(.system(size: 12, weight: .semibold))
@@ -183,7 +183,7 @@ private struct RecessedField<Content: View>: View {
     HStack(spacing: 8) {
       Image(systemName: icon)
         .font(.system(size: 12))
-        .foregroundStyle(ButlerGlass.violet)
+        .foregroundStyle(ButlerGlass.muted)
         .frame(width: 15)
         .accessibilityHidden(true)
       content
