@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
+    speaker.enabled = settings.speakReplies
     setupMainMenu()
     setupMenuBar()
     AppLogger.logHUD("Butler opened.")
@@ -154,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(stopItem)
     let speakItem = NSMenuItem(title: "Speak replies aloud", action: #selector(toggleSpeech), keyEquivalent: "")
     speakItem.target = self
-    speakItem.state = .on
+    speakItem.state = settings.speakReplies ? .on : .off
     menu.addItem(speakItem)
     speakMenuItem = speakItem
     menu.addItem(NSMenuItem.separator())
@@ -197,14 +198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func toggleSpeech() {
-    speaker.enabled.toggle()
-    if !speaker.enabled { speaker.stop() }
-    speakMenuItem?.state = speaker.enabled ? .on : .off
+    let next = !speaker.enabled
+    settings.speakReplies = next
+    speaker.enabled = next
+    if !next { speaker.stop() }
+    speakMenuItem?.state = next ? .on : .off
   }
 
   @objc private func openSetup() {
     guard !quitting else { return }
-    onboarding.show(settings: settings, daemon: daemonManager, permissionsChanged: { [weak self] in
+    onboarding.show(settings: settings, daemon: daemonManager, speaker: speaker, permissionsChanged: { [weak self] in
       self?.refreshHotkeys()
     }, openDiagnostics: { [weak self] in self?.openDiagnostics() })
   }
