@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private lazy var client = daemonManager.makeClient()
   private let onboarding = OnboardingWindowController()
   private let diagnostics = DiagnosticsWindowController()
+  private let authority = AuthorityWindowController()
   private let voice = VoiceRecognizer()
   private let speaker = VoiceSpeaker()
   private let fnMonitor = FnKeyMonitor()
@@ -158,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(NSMenuItem.separator())
     for (title, action, shortcut) in [
       ("Setup & API Key…", #selector(openSetup), ","),
+      ("Authority & Grants…", #selector(openAuthority), ""),
       ("Diagnostics & Logs…", #selector(openDiagnostics), "d"),
       ("Restart Butler Engine", #selector(restartEngineFromMenu), ""),
     ] {
@@ -204,6 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     onboarding.show(settings: settings, daemon: daemonManager, permissionsChanged: { [weak self] in
       self?.refreshHotkeys()
     }, openDiagnostics: { [weak self] in self?.openDiagnostics() })
+  }
+
+  @objc private func openAuthority() {
+    guard !quitting, requireEngine() else { return }
+    authority.show(client: client)
   }
 
   @objc private func openDiagnostics() {

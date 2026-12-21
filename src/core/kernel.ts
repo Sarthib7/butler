@@ -4,6 +4,19 @@ import { canonicalJson, sha256Hex, type JsonObject, type JsonValue } from "./can
 export type Tier = "T0" | "T1" | "T2" | "T3";
 export type Via = "voice" | "key" | "click" | "api";
 export type Digest = string;
+export type GrantTier = "T1" | "T2";
+
+export interface AuthorityGrant {
+  id: string;
+  tool: string;
+  tier: GrantTier;
+}
+
+export interface AuthoritySnapshot {
+  revision: number;
+  autoT2: boolean;
+  grants: AuthorityGrant[];
+}
 
 const tierOrder: Record<Tier, number> = { T0: 0, T1: 1, T2: 2, T3: 3 };
 
@@ -133,6 +146,7 @@ export type Event =
   | { type: "result"; id: number; ok: boolean; output: string; verified?: boolean }
   | { type: "auto_mode"; on: boolean; scope: AutoScope }
   | { type: "auto_confirm"; via: Via }
+  | { type: "authority"; snapshot: AuthoritySnapshot }
   | { type: "observe"; snapshot: string }
   | { type: "artifacts"; hashes: Record<string, string> }
   | { type: "stop" }
@@ -179,13 +193,19 @@ export interface State {
   pending: Map<Digest, Proposal>;
   auto?: Auto;
   autoOffer?: AutoOffer;
+  authority?: AuthoritySnapshot;
   task?: number;
   snapshot?: string;
   running: number[];
 }
 
-export function initialState(rules: Rules = defaultRules()): State {
-  return { rules, pending: new Map(), running: [] };
+export function initialState(rules: Rules = defaultRules(), authority?: AuthoritySnapshot): State {
+  return {
+    rules,
+    pending: new Map(),
+    running: [],
+    ...(authority ? { authority: structuredClone(authority) } : {}),
+  };
 }
 
 function cloneState(state: State): State {
@@ -194,10 +214,15 @@ function cloneState(state: State): State {
     pending: new Map([...state.pending.entries()].map(([digest, proposal]) => [digest, structuredClone(proposal)])),
     ...(state.auto ? { auto: { ...state.auto } } : {}),
     ...(state.autoOffer ? { autoOffer: { ...state.autoOffer } } : {}),
+    ...(state.authority ? { authority: structuredClone(state.authority) } : {}),
     ...(state.task !== undefined ? { task: state.task } : {}),
     ...(state.snapshot !== undefined ? { snapshot: state.snapshot } : {}),
     running: [...state.running],
   };
+}
+
+function hasGrant(authority: AuthoritySnapshot, tool: string, tier: GrantTier): boolean {
+  return authority.grants.some((grant) => grant.tool === tool && grant.tier === tier);
 }
 
 export function autoActive(state: State, nowMs: number): boolean {
@@ -249,10 +274,19 @@ export function step(state: State, stamped: Stamped): { state: State; effects: E
         s.running.push(proposal.id);
         effects.push({ type: "execute", id: proposal.id, tool: proposal.tool, args: proposal.args, digest, announce });
       };
+      const authority = s.authority;
+      const untainted = !proposal.tainted;
       if (tier === "T0") run(false);
-      else if (tier === "T1") run(true);
-      else if (tier === "T2" && !proposal.tainted && autoActive(s, now)) run(true);
-      else {
+      else if (!authority) {
+        if (tier === "T1") run(true);
+        else if (tier === "T2" && untainted && autoActive(s, now)) run(true);
+        else askApproval();
+      } else if (untainted && tier === "T1" && hasGrant(authority, proposal.tool, "T1")) run(true);
+      else if (untainted && tier === "T2" &&
+        ((autoActive(s, now) && authority.autoT2) || hasGrant(authority, proposal.tool, "T2"))) run(true);
+      else askApproval();
+
+      function askApproval(): void {
         effects.push({
           type: "ask_approval",
           id: proposal.id,
@@ -350,7 +384,7 @@ export function step(state: State, stamped: Stamped): { state: State; effects: E
         type: "announce",
         text: `Auto mode on ${autoHow(offer.scope)}. I will still ask before money, passwords, or permanent changes.`,
       });
-      const release = [...s.pending.entries()]
+      const release = s.authority?.autoT2 === false ? [] : [...s.pending.entries()]
         .filter(([, proposal]) => effectiveTier(proposal) === "T2" && !proposal.tainted)
         .filter(([, proposal]) => !proposal.target || s.snapshot === proposal.target.snapshot)
         .map(([digest]) => digest);
@@ -360,6 +394,17 @@ export function step(state: State, stamped: Stamped): { state: State; effects: E
         s.pending.delete(digest);
         s.running.push(proposal.id);
         effects.push({ type: "execute", id: proposal.id, tool: proposal.tool, args: proposal.args, digest, announce: true });
+      }
+      break;
+    }
+    case "authority": {
+      s.authority = structuredClone(event.snapshot);
+      if (!event.snapshot.autoT2) {
+        delete s.autoOffer;
+        if (s.auto) {
+          delete s.auto;
+          effects.push({ type: "announce", text: "Auto mode off." });
+        }
       }
       break;
     }

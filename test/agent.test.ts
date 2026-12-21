@@ -7,6 +7,7 @@ import type { ChatProvider, ChatRequest, AssistantResponse } from "../src/provid
 import { ActionRunner } from "../src/runtime/actions.js";
 import { AgentRunner } from "../src/runtime/agent.js";
 import { ApprovalBroker } from "../src/runtime/approvals.js";
+import { AuthorityStore } from "../src/runtime/authority.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { readTranscript, replayTranscript } from "../src/core/transcript.js";
 
@@ -42,6 +43,50 @@ test("agent loop executes provider tool calls through the kernel and writes a re
     const report = replayTranscript(transcript.header, transcript.entries);
     assert.ok(report.executed >= 1);
     await actions.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("authority-aware ActionRunner auto mode releases untainted T2 while keeping T3 gated", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-agent-authority-auto-"));
+  try {
+    let asked = 0;
+    const broker = new ApprovalBroker(async (req) => {
+      asked += 1;
+      assert.equal(req.tier, "T3");
+      return { approved: false, via: "api" };
+    });
+    const authority = new AuthorityStore(root);
+    const runner = new ActionRunner({ workspace: root, broker, authority });
+    let turn = 0;
+    const provider: ChatProvider = {
+      kind: "openai-compatible",
+      async chat() {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            content: "",
+            toolCalls: [{ id: "c1", name: "bash__run", args: { command: "echo authority-auto-ok" } }],
+          };
+        }
+        if (turn === 2) {
+          return {
+            content: "",
+            toolCalls: [{ id: "c2", name: "bash__run", args: { command: "rm -f nonexistent.tmp" } }],
+          };
+        }
+        return { content: "Done.", toolCalls: [] };
+      },
+    };
+    const agent = new AgentRunner({ provider, model: "test", actionRunner: runner, taskId: "authority-auto-test", auto: true });
+    const result = await agent.run("run echo then rm");
+    await runner.context.close();
+    assert.equal(result.status, "completed");
+    assert.equal(result.actions[0]?.status, "executed");
+    assert.equal(result.actions[1]?.tier, "T3");
+    assert.equal(result.actions[1]?.status, "declined");
+    assert.equal(asked, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
