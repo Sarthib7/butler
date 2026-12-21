@@ -45,10 +45,31 @@ struct ButlerApproval: Decodable, Sendable, Equatable {
   let taskId: String?
 }
 
+struct ButlerGrant: Decodable, Sendable, Equatable, Identifiable {
+  let id: String
+  let tool: String
+  let tier: String
+  let source: String
+}
+
+struct ButlerAuthority: Decodable, Sendable, Equatable {
+  let revision: Int
+  let autoT2: Bool
+  let grants: [ButlerGrant]
+}
+
+struct ButlerTool: Decodable, Sendable, Equatable, Identifiable {
+  let name: String
+  let tier: String
+  var id: String { name }
+}
+
 private struct TaskEnvelope: Decodable { let task: ButlerTask }
 private struct TasksEnvelope: Decodable { let tasks: [ButlerTask] }
 private struct HealthEnvelope: Decodable { let ok: Bool }
 private struct ApprovalsEnvelope: Decodable { let approvals: [ButlerApproval] }
+private struct AuthorityEnvelope: Decodable { let authority: ButlerAuthority }
+private struct ToolsEnvelope: Decodable { let tools: [ButlerTool] }
 private struct ErrorEnvelope: Decodable {
   struct Inner: Decodable { let message: String }
   let error: Inner?
@@ -124,8 +145,8 @@ final class ButlerClient: Sendable {
     (try? await request(path: "/v1/tools", timeout: 0.5, requireStatus: 200)) != nil
   }
 
-  func startTask(prompt: String, maxSteps: Int = 16, auto: Bool = true) async throws -> ButlerTask {
-    let data = try await request(path: "/v1/tasks", method: "POST", body: ["prompt": prompt, "maxSteps": maxSteps, "auto": auto])
+  func startTask(prompt: String, maxSteps: Int = 16) async throws -> ButlerTask {
+    let data = try await request(path: "/v1/tasks", method: "POST", body: ["prompt": prompt, "maxSteps": maxSteps])
     return try JSONDecoder().decode(TaskEnvelope.self, from: data).task
   }
 
@@ -154,5 +175,31 @@ final class ButlerClient: Sendable {
       payload["confirmation"] = confirmation
     }
     _ = try await request(path: "/v1/approvals/\(digest)", method: "POST", body: payload)
+  }
+
+  func listTools() async throws -> [ButlerTool] {
+    let data = try await request(path: "/v1/tools")
+    return try JSONDecoder().decode(ToolsEnvelope.self, from: data).tools
+  }
+
+  func authority() async throws -> ButlerAuthority {
+    let data = try await request(path: "/v1/authority")
+    return try JSONDecoder().decode(AuthorityEnvelope.self, from: data).authority
+  }
+
+  func setAutoT2(_ enabled: Bool) async throws -> ButlerAuthority {
+    let data = try await request(path: "/v1/authority", method: "POST", body: ["autoT2": enabled])
+    return try JSONDecoder().decode(AuthorityEnvelope.self, from: data).authority
+  }
+
+  func addGrant(tool: String, tier: String) async throws -> ButlerAuthority {
+    let data = try await request(path: "/v1/grants", method: "POST", body: ["tool": tool, "tier": tier])
+    return try JSONDecoder().decode(AuthorityEnvelope.self, from: data).authority
+  }
+
+  func revokeGrant(id: String) async throws -> ButlerAuthority {
+    let safe = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:-._")) ?? ""
+    let data = try await request(path: "/v1/grants/\(safe)", method: "DELETE")
+    return try JSONDecoder().decode(AuthorityEnvelope.self, from: data).authority
   }
 }

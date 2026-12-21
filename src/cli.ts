@@ -11,6 +11,7 @@ import { createProvider } from "./providers/index.js";
 import { ActionRunner } from "./runtime/actions.js";
 import { AgentRunner } from "./runtime/agent.js";
 import { ApprovalBroker, type ApprovalRequest } from "./runtime/approvals.js";
+import { AuthorityStore } from "./runtime/authority.js";
 import { startButlerServer } from "./server.js";
 import { readTranscript, replayTranscript } from "./core/transcript.js";
 
@@ -108,6 +109,7 @@ async function commandRun(positional: string[], flags: Map<string, string | bool
   mkdirSync(transcriptDir, { recursive: true });
   const transcriptPath = path.join(transcriptDir, `cli-${new Date().toISOString().replace(/[:.]/g, "-")}-${taskId}.jsonl`);
   const broker = new ApprovalBroker(cliApproval);
+  const authority = new AuthorityStore(config.workspace);
   const actionRunner = new ActionRunner({
     workspace: config.workspace,
     broker,
@@ -115,6 +117,7 @@ async function commandRun(positional: string[], flags: Map<string, string | bool
     headlessBrowser: config.browser.headless,
     browserProfileDir: path.join(config.workspace, ".butler", "browser-profiles", taskId),
     taskId,
+    authority,
   });
   try {
     const provider = createProvider(config.provider);

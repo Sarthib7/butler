@@ -1,12 +1,13 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { canonicalJson, sha256Hex, type JsonValue } from "./canonical.js";
-import { defaultRules, initialState, step, type Effect, type Rules, type Stamped, type State } from "./kernel.js";
+import { defaultRules, initialState, step, type AuthoritySnapshot, type Effect, type Rules, type Stamped, type State } from "./kernel.js";
 
 const GENESIS = "genesis";
 
 export interface TranscriptHeader {
-  butler_transcript: 1;
+  butler_transcript: 1 | 2;
   rules: Rules;
+  authority?: AuthoritySnapshot;
 }
 
 export interface TranscriptEntry {
@@ -35,11 +36,13 @@ function entryHash(prev: string, stamped: Stamped, effects: Effect[]): string {
 export class TranscriptRecorder {
   state: State;
   readonly rules: Rules;
+  readonly authority: AuthoritySnapshot | undefined;
   readonly entries: TranscriptEntry[] = [];
 
-  constructor(rules: Rules = defaultRules()) {
+  constructor(rules: Rules = defaultRules(), authority?: AuthoritySnapshot) {
     this.rules = { ...rules };
-    this.state = initialState(this.rules);
+    this.authority = authority ? structuredClone(authority) : undefined;
+    this.state = initialState(this.rules, authority);
   }
 
   feed(stamped: Stamped): Effect[] {
@@ -59,6 +62,7 @@ export class TranscriptRecorder {
   }
 
   header(): TranscriptHeader {
+    if (this.authority) return { butler_transcript: 2, rules: this.rules, authority: structuredClone(this.authority) };
     return { butler_transcript: 1, rules: this.rules };
   }
 
@@ -79,7 +83,7 @@ export function readTranscript(path: string): { header: TranscriptHeader; entrie
   const lines = readFileSync(path, "utf8").split("\n").filter((line) => line.trim().length > 0);
   if (lines.length === 0) throw new Error("empty transcript");
   const header = JSON.parse(lines[0] as string) as TranscriptHeader;
-  if (header.butler_transcript !== 1) throw new Error("unsupported transcript version");
+  if (header.butler_transcript !== 1 && header.butler_transcript !== 2) throw new Error("unsupported transcript version");
   const entries = lines.slice(1).map((line, index) => {
     try {
       return JSON.parse(line) as TranscriptEntry;
@@ -105,7 +109,7 @@ function sameJson(a: unknown, b: unknown): boolean {
 
 /** Check the hash chain and re-run the kernel. Fails at the first edited, dropped, or reordered entry. */
 export function replayTranscript(header: TranscriptHeader, entries: TranscriptEntry[]): ReplayReport {
-  let state = initialState(header.rules);
+  let state = header.butler_transcript === 2 ? initialState(header.rules, header.authority) : initialState(header.rules);
   let prev = GENESIS;
   const report: ReplayReport = { entries: entries.length, executed: 0, approvalsAsked: 0, refused: 0, cancelled: 0, head: prev };
 
