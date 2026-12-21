@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { TranscriptRecorder, appendTranscriptEntry, readTranscript, replayTranscript, startTranscriptFile } from "../src/core/transcript.js";
-import type { Proposal } from "../src/core/kernel.js";
+import { defaultRules, type AuthoritySnapshot, type Event, type Proposal } from "../src/core/kernel.js";
 
 function proposal(id: number, tier: "T0" | "T1" | "T2" | "T3"): Proposal {
   return { id, tool: "test.tool", args: { id }, tier, tainted: false, readback: `action ${id}` };
@@ -47,6 +47,39 @@ test("replay detects tampering", () => {
     writeFileSync(file, text);
     const read = readTranscript(file);
     assert.throws(() => replayTranscript(read.header, read.entries), /hash mismatch|different effects/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("version 2 transcript replays authority header and authority events exactly", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "butler-transcript-authority-"));
+  try {
+    const initial: AuthoritySnapshot = {
+      revision: 1,
+      autoT2: true,
+      grants: [{ id: "g1", tool: "test.tool", tier: "T1" }],
+    };
+    const recorder = new TranscriptRecorder(defaultRules(), initial);
+    const file = path.join(dir, "events.jsonl");
+    assert.deepEqual(recorder.header(), { butler_transcript: 2, rules: defaultRules(), authority: initial });
+    startTranscriptFile(file, recorder.header());
+    const events: Event[] = [
+      { type: "propose", proposal: proposal(1, "T1") },
+      { type: "result", id: 1, ok: true, output: "done" },
+      { type: "authority", snapshot: { revision: 2, autoT2: true, grants: [] } },
+      { type: "propose", proposal: { ...proposal(2, "T1"), args: { id: 2 } } },
+    ];
+    for (const event of events) {
+      recorder.feed({ atMs: 1, event });
+      appendTranscriptEntry(file, recorder.entries.at(-1)!);
+    }
+    const read = readTranscript(file);
+    assert.equal(read.header.butler_transcript, 2);
+    const report = replayTranscript(read.header, read.entries);
+    assert.equal(report.entries, 4);
+    assert.equal(report.executed, 1);
+    assert.equal(report.approvalsAsked, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

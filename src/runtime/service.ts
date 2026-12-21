@@ -9,6 +9,7 @@ import type { ProviderConfig } from "../providers/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
+import { AuthorityStore } from "./authority.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -152,6 +153,7 @@ function acquireBrowserSpaceLock(lockPath: string, space: string, taskId: string
 export class ButlerService {
   private static readonly activeSpaces = new Set<string>();
   readonly broker = new ApprovalBroker();
+  readonly authority: AuthorityStore;
   private readonly tasks = new Map<string, RunningTask>();
   private directRunner: ActionRunner | undefined;
 
@@ -159,6 +161,7 @@ export class ButlerService {
 
   constructor(config: ButlerConfig) {
     this.config = { ...config, workspace: assertWorkspace(config.workspace) };
+    this.authority = new AuthorityStore(this.config.workspace);
   }
 
   private transcriptPath(id: string): string {
@@ -219,6 +222,7 @@ export class ButlerService {
         browserProfileDir: spacePath ?? path.join(this.config.workspace, ".butler", "browser-profiles", id),
         signal: abort.signal,
         taskId: id,
+        authority: this.authority,
       });
       running.actionRunner = actionRunner;
       const providerConfig: ProviderConfig = {
@@ -226,13 +230,14 @@ export class ButlerService {
         ...sanitizeProviderPatch(options.provider),
       } as ProviderConfig;
       const provider = createProvider(providerConfig);
+      const auto = options.auto !== false && this.authority.snapshot().autoT2;
       const agent = new AgentRunner({
         provider,
         model: providerConfig.model,
         actionRunner,
         taskId: id,
         maxSteps: options.maxSteps ?? this.config.policy.maxSteps,
-        ...(options.auto ? { auto: true } : {}),
+        ...(auto ? { auto: true } : {}),
         ...(providerConfig.maxTokens !== undefined ? { maxTokens: providerConfig.maxTokens } : {}),
         ...(providerConfig.temperature !== undefined ? { temperature: providerConfig.temperature } : {}),
         onAction: (action) => record.actions.push(action),
@@ -283,6 +288,7 @@ export class ButlerService {
       transcriptPath: this.transcriptPath("direct"),
       headlessBrowser: this.config.browser.headless,
       browserProfileDir: path.join(this.config.workspace, ".butler", "browser-profiles", "direct"),
+      authority: this.authority,
     });
     return this.directRunner.executeToolCall(tool, args);
   }

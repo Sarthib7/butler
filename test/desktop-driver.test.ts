@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectDesktopDriver, type DesktopDriver } from "../src/tools/desktop-driver.js";
+import { selectDesktopDriver, type DesktopDriver, type DesktopExecContext } from "../src/tools/desktop-driver.js";
+import { MacDesktopDriver } from "../src/tools/desktop.js";
 import { WindowsDesktopDriver, type WindowsScriptRunner } from "../src/tools/desktop-windows.js";
 
 const context = { workspace: "C:\\workspace", signal: new AbortController().signal };
@@ -93,6 +94,77 @@ test("Windows driver parses frontmost, tree, focus, and menu records", async (t)
   assert.deepEqual(runner.mock.calls.map((call) => call.arguments[0]), [
     ["frontmost"], ["tree", "25"], ["focused"], ["menus", "60"],
   ]);
+});
+
+test("macOS open_app runs ensure-window and returns only a verified window", async () => {
+  const opened: string[] = [];
+  const axCalls: string[][] = [];
+  const driver = new MacDesktopDriver(
+    {
+      available: () => true,
+      run: async (args) => {
+        axCalls.push(args);
+        return JSON.stringify({ app: "Notes", window: "Notes", method: "existing" });
+      },
+    },
+    async (name) => { opened.push(name); },
+  );
+  const macContext: DesktopExecContext = { workspace: "/tmp/workspace" };
+  const result = await driver.openApp("Notes", macContext);
+  assert.deepEqual(result, { app: "Notes", window: "Notes" });
+  assert.deepEqual(opened, ["Notes"]);
+  assert.deepEqual(axCalls, [["ensure-window", "Notes"]]);
+});
+
+test("macOS open_app fails honestly when no visible window is verified", async () => {
+  const macContext: DesktopExecContext = { workspace: "/tmp/workspace" };
+  let opens = 0;
+  const noWindow = new MacDesktopDriver(
+    {
+      available: () => true,
+      run: async () => { throw new Error("no visible window for Notes"); },
+    },
+    async () => { opens += 1; },
+  );
+  await assert.rejects(noWindow.openApp("Notes", macContext), /opened Notes but no visible window: no visible window for Notes/);
+  assert.equal(opens, 1);
+
+  const missingHelper = new MacDesktopDriver(
+    { available: () => false, run: async () => "{}" },
+    async () => {},
+  );
+  await assert.rejects(missingHelper.openApp("Notes", macContext), /butler-ax is not built/);
+
+  const badJson = new MacDesktopDriver(
+    { available: () => true, run: async () => "not json" },
+    async () => {},
+  );
+  await assert.rejects(badJson.openApp("Notes", macContext), /invalid JSON/);
+
+  const invalidShape = new MacDesktopDriver(
+    { available: () => true, run: async () => JSON.stringify({ app: "Notes" }) },
+    async () => {},
+  );
+  await assert.rejects(invalidShape.openApp("Notes", macContext), /invalid result/);
+});
+
+test("macOS open_app resolves app aliases before launch and verification", async () => {
+  const opened: string[] = [];
+  const axCalls: string[][] = [];
+  const driver = new MacDesktopDriver(
+    {
+      available: () => true,
+      run: async (args) => {
+        axCalls.push(args);
+        return JSON.stringify({ app: "Brave Browser", window: "New Tab" });
+      },
+    },
+    async (name) => { opened.push(name); },
+  );
+  const result = await driver.openApp("Brave", { workspace: "/tmp/workspace" });
+  assert.deepEqual(result, { app: "Brave Browser", window: "New Tab" });
+  assert.deepEqual(opened, ["Brave Browser"]);
+  assert.deepEqual(axCalls, [["ensure-window", "Brave Browser"]]);
 });
 
 test("Windows driver rejects invalid JSON, malformed output, and failed actions", async () => {

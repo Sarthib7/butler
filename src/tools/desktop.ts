@@ -122,8 +122,11 @@ export const desktopOpenAppTool: ToolDefinition = {
   readback: (args) => `Open application ${requireString(args, "name")}`,
   async execute(args, context): Promise<ToolResult> {
     const name = requireString(args, "name");
-    await desktopDriver().openApp(name, context);
-    return { content: `opened ${name}`, data: { name } };
+    const opened = await desktopDriver().openApp(name, context);
+    return {
+      content: opened.window ? `opened ${name} in window "${opened.window}"` : `opened ${name}`,
+      data: { name, ...(opened.window !== undefined ? { window: opened.window } : {}) },
+    };
   },
 };
 
@@ -619,21 +622,58 @@ export function resolveMacAppName(name: string): string {
   return Object.hasOwn(MAC_APP_ALIASES, alias) ? MAC_APP_ALIASES[alias] ?? name : name;
 }
 
+type MacAxRunner = {
+  available: () => boolean;
+  run: (args: string[], context: DesktopExecContext, timeoutMs?: number) => Promise<string>;
+};
+
+type MacOpenRunner = (name: string, context: DesktopExecContext) => Promise<void>;
+
+async function runMacOpen(name: string, context: DesktopExecContext): Promise<void> {
+  const result = await runProcess(["open", "-a", name], {
+    cwd: context.workspace,
+    env: sanitizedEnv(),
+    timeoutMs: 10_000,
+    ...(context.signal ? { signal: context.signal } : {}),
+  });
+  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `could not open ${name}`);
+}
+
 export class MacDesktopDriver implements DesktopDriver {
   readonly platform = "darwin";
   private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
 
-  constructor(private readonly ax = { available: () => Boolean(butlerAxBinary()), run: runButlerAx }) {}
+  constructor(
+    private readonly ax: MacAxRunner = { available: () => Boolean(butlerAxBinary()), run: runButlerAx },
+    private readonly open: MacOpenRunner = runMacOpen,
+  ) {}
 
-  async openApp(name: string, context: DesktopExecContext): Promise<void> {
+  async openApp(name: string, context: DesktopExecContext): Promise<{ app: string; window: string }> {
     this.lastSnapshot = undefined;
-    const result = await runProcess(["open", "-a", resolveMacAppName(name)], {
-      cwd: context.workspace,
-      env: sanitizedEnv(),
-      timeoutMs: 10_000,
-      ...(context.signal ? { signal: context.signal } : {}),
-    });
-    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `could not open ${name}`);
+    const resolved = resolveMacAppName(name);
+    await this.open(resolved, context);
+    if (!this.ax.available()) throw new Error(`opened ${name} but no visible window: butler-ax is not built`);
+    let raw: string;
+    try {
+      raw = await this.ax.run(["ensure-window", resolved], context, 10_000);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`opened ${name} but no visible window: ${message}`, { cause: error });
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(`opened ${name} but window verification returned invalid JSON`, { cause: error });
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`opened ${name} but window verification returned an invalid result`);
+    }
+    const result = parsed as Record<string, unknown>;
+    if (typeof result.app !== "string" || typeof result.window !== "string") {
+      throw new Error(`opened ${name} but window verification returned an invalid result`);
+    }
+    return { app: result.app, window: result.window };
   }
 
   frontmostApp(context: DesktopExecContext): Promise<string> {

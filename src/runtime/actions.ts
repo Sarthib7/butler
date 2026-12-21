@@ -8,6 +8,7 @@ import { appendTranscriptEntry, startTranscriptFile, TranscriptRecorder } from "
 import { createToolContext, providerToolName, toolsByName, validateToolArgs, type RuntimeToolContext } from "../tools/registry.js";
 import type { ToolDefinition, ToolResult } from "../tools/types.js";
 import { ApprovalBroker } from "./approvals.js";
+import type { AuthorityStore } from "./authority.js";
 
 export interface ActionExecution {
   proposal: Proposal;
@@ -29,6 +30,7 @@ export interface ActionRunnerOptions {
   browserProfileDir?: string;
   signal?: AbortSignal;
   taskId?: string;
+  authority?: AuthorityStore;
   extraTools?: ToolDefinition[];
 }
 
@@ -44,7 +46,7 @@ function enqueueOn<T>(queue: { tail: Promise<void> }, work: () => Promise<T>): P
 }
 
 export class ActionRunner {
-  readonly recorder = new TranscriptRecorder();
+  readonly recorder: TranscriptRecorder;
   readonly context: RuntimeToolContext;
   private actionId = 1;
   private readonly untrustedTexts: string[] = [];
@@ -53,8 +55,12 @@ export class ActionRunner {
   private readonly tools = new Map(toolsByName);
   private readonly stopController = new AbortController();
   private stopped = false;
+  private authorityRevision: number;
 
   constructor(readonly options: ActionRunnerOptions) {
+    const initialAuthority = options.authority?.snapshot();
+    this.recorder = new TranscriptRecorder(undefined, initialAuthority);
+    this.authorityRevision = initialAuthority?.revision ?? -1;
     const wireNames = new Set([...this.tools.keys()].map(providerToolName));
     for (const tool of options.extraTools ?? []) {
       const wireName = providerToolName(tool.name);
@@ -134,6 +140,13 @@ export class ActionRunner {
       ...(target ? { target } : {}),
     };
     if (this.stopped || this.options.signal?.aborted) throw new Error("task stopped");
+    if (this.options.authority) {
+      const snapshot = this.options.authority.snapshot();
+      if (snapshot.revision !== this.authorityRevision) {
+        this.record({ type: "authority", snapshot });
+        this.authorityRevision = snapshot.revision;
+      }
+    }
     const digest = proposalDigest(proposal);
     const tier = effectiveTier(proposal);
     const allEffects: Effect[] = [];

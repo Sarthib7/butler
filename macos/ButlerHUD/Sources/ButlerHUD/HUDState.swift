@@ -32,7 +32,7 @@ final class HUDState {
   private var history: [(role: String, text: String)] = []
 
   var onVisibilityChanged: ((Bool) -> Void)?
-  var onCursorBadgeChanged: ((Bool, String) -> Void)?
+  var onCursorBadgeChanged: ((CursorBadgeState) -> Void)?
   var onEdgeGlowChanged: ((EdgeGlowMode) -> Void)?
 
   init(client: ButlerClient, voice: VoiceRecognizer, speaker: VoiceSpeaker) {
@@ -98,7 +98,7 @@ final class HUDState {
     transcript = ""
     audioLevel = 0.08
     setPhase(.listening)
-    onCursorBadgeChanged?(false, "")
+    onCursorBadgeChanged?(.hidden)
     onEdgeGlowChanged?(.listening)
 
     Task { [weak self] in
@@ -151,7 +151,7 @@ final class HUDState {
     transcript = trimmed
     currentActionLabel = "Thinking…"
     setPhase(.working)
-    onCursorBadgeChanged?(true, "THINKING")
+    onCursorBadgeChanged?(CursorBadgeModel.working(readback: "", hasActions: false))
     onEdgeGlowChanged?(.working)
 
     let promptWithContext = buildContextualPrompt(current: trimmed)
@@ -179,18 +179,6 @@ final class HUDState {
     return "Conversation so far:\n\(recent)\n\nLatest user request:\n\(current)"
   }
 
-  private static func shortCursorTag(for text: String) -> String {
-    if text.hasPrefix("Open ") { return "OPENING" }
-    if text.hasPrefix("Press ") || text.hasPrefix("Click ") || (text.hasPrefix("Move ") && text.hasSuffix(" and click")) { return "CLICKING" }
-    if text.hasPrefix("Move ") { return "MOVING" }
-    if text.hasPrefix("Drag ") { return "DRAGGING" }
-    if text.hasPrefix("Type ") { return "TYPING" }
-    if text.hasPrefix("Scroll ") { return "SCROLLING" }
-    if text.hasPrefix("Inspect ") || text.hasPrefix("Read ") { return "READING" }
-    if text.hasPrefix("Trigger ") { return "MENU" }
-    return "ACTIVE"
-  }
-
   func takeOver() {
     endConversation()
   }
@@ -208,7 +196,7 @@ final class HUDState {
         pendingApproval = nil
         if activeTask != nil {
           setPhase(.working)
-          onCursorBadgeChanged?(true, Self.shortCursorTag(for: currentActionLabel))
+          onCursorBadgeChanged?(CursorBadgeModel.working(readback: currentActionLabel, hasActions: true))
           onEdgeGlowChanged?(.working)
         }
       } catch {
@@ -224,7 +212,7 @@ final class HUDState {
     activeTask = nil
     currentActionLabel = ""
     setPhase(.idle)
-    onCursorBadgeChanged?(false, "")
+    onCursorBadgeChanged?(.hidden)
     onEdgeGlowChanged?(.off)
   }
 
@@ -253,10 +241,10 @@ final class HUDState {
             currentActionLabel = approval.readback
             if phase != .approval {
               setPhase(.approval)
-              onCursorBadgeChanged?(false, "")
               onEdgeGlowChanged?(.approval)
             }
             if isNewApproval {
+              onCursorBadgeChanged?(CursorBadgeModel.approval(tier: approval.tier))
               if approval.tier == "T3" {
                 speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
               } else {
@@ -269,7 +257,7 @@ final class HUDState {
             pendingApproval = nil
             currentActionLabel = task.actions.isEmpty ? "Thinking…" : task.latestReadback
             if task.isTerminal {
-              onCursorBadgeChanged?(false, "")
+              onCursorBadgeChanged?(.hidden)
               if task.status == "completed" {
                 let summary = task.finalText?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let reply = (summary?.isEmpty == false ? summary! : "Done")
@@ -287,14 +275,13 @@ final class HUDState {
                 setPhase(.working)
                 onEdgeGlowChanged?(.working)
               }
-              let tag = task.actions.isEmpty ? "THINKING" : Self.shortCursorTag(for: currentActionLabel)
-              onCursorBadgeChanged?(true, tag)
+              onCursorBadgeChanged?(CursorBadgeModel.working(readback: currentActionLabel, hasActions: !task.actions.isEmpty))
             }
           }
         } catch {
           consecutiveErrors += 1
           if consecutiveErrors >= 3 {
-            onCursorBadgeChanged?(false, "")
+            onCursorBadgeChanged?(.hidden)
             showError(error.localizedDescription)
             break
           }
@@ -389,7 +376,7 @@ final class HUDState {
   }
 
   private func showError(_ message: String) {
-    onCursorBadgeChanged?(false, "")
+    onCursorBadgeChanged?(.hidden)
     setPhase(.error(message))
     speakReply(message)
   }

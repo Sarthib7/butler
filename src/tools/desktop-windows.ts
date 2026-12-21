@@ -65,8 +65,9 @@ export class WindowsDesktopDriver implements DesktopDriver {
     };
   }
 
-  openApp(name: string, context: DesktopExecContext): Promise<void> {
-    return this.action(["open", name], context);
+  async openApp(name: string, context: DesktopExecContext): Promise<{ app: string }> {
+    await this.action(["open", name], context);
+    return { app: name };
   }
 
   async frontmostApp(context: DesktopExecContext): Promise<string> {

@@ -194,6 +194,45 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         sendJson(res, 200, { tools: publicToolSpecs() });
         return;
       }
+      if (req.method === "GET" && url.pathname === "/v1/authority") {
+        sendJson(res, 200, { authority: service.authority.snapshot() });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/v1/authority") {
+        const body = await readJson(req);
+        const keys = Object.keys(body);
+        if (keys.length !== 1 || keys[0] !== "autoT2" || typeof body.autoT2 !== "boolean") {
+          sendError(res, 400, "invalid_request", "authority accepts only {autoT2: boolean}");
+          return;
+        }
+        sendJson(res, 200, { authority: service.authority.setAutoT2(body.autoT2) });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/v1/grants") {
+        const body = await readJson(req);
+        const keys = Object.keys(body).sort();
+        if (keys.length !== 2 || keys[0] !== "tier" || keys[1] !== "tool" || typeof body.tool !== "string" || typeof body.tier !== "string") {
+          sendError(res, 400, "invalid_request", "grant accepts only {tool, tier}");
+          return;
+        }
+        try {
+          const result = service.authority.addGrant(body.tool, body.tier);
+          sendJson(res, 200, { grant: result.grant, created: result.created, authority: result.snapshot });
+        } catch (error) {
+          if (error instanceof TypeError) {
+            sendError(res, 400, "invalid_request", error.message);
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
+      const grantMatch = url.pathname.match(/^\/v1\/grants\/([A-Za-z0-9:._-]{1,200})$/);
+      if (grantMatch && req.method === "DELETE") {
+        const result = service.authority.revokeGrant(grantMatch[1] as string);
+        sendJson(res, 200, { revoked: result.revoked, authority: result.snapshot });
+        return;
+      }
       if (req.method === "POST" && url.pathname === "/v1/tools/call") {
         const body = await readJson(req);
         if (typeof body.tool !== "string") {
@@ -235,7 +274,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           prompt: body.prompt,
           provider: providerPatch,
           ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
-          ...(body.auto === true ? { auto: true } : {}),
+          ...(typeof body.auto === "boolean" ? { auto: body.auto } : {}),
           ...(browserSpace !== undefined ? { browserSpace } : {}),
         });
         sendJson(res, 202, { task });

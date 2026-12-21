@@ -331,7 +331,7 @@ test("stopping a service task cancels a running shell action", async () => {
   config.provider = { type: "openai-compatible", baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "test" };
   const service = new ButlerService(config);
   try {
-    const startedTask = service.startTask({ prompt: "run sleep", maxSteps: 1 });
+    const startedTask = service.startTask({ prompt: "run sleep", maxSteps: 1, auto: false });
     await waitFor(() => service.broker.list()[0]);
     const approval = service.broker.list()[0];
     assert.ok(approval);

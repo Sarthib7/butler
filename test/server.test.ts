@@ -198,3 +198,140 @@ test("direct fs.write executes and writes inside workspace", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("authority routes require token auth and keep grants scoped and idempotent", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-authority-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const unauthorized = await fetch(`${base}/v1/authority`);
+    assert.equal(unauthorized.status, 401);
+
+    const initialRes = await fetch(`${base}/v1/authority`, { headers });
+    assert.equal(initialRes.status, 200);
+    const initial = (await initialRes.json() as { authority: { revision: number; autoT2: boolean; grants: Array<{ id: string; tool: string; tier: string }> } }).authority;
+    assert.equal(initial.revision, 0);
+    assert.equal(initial.autoT2, true);
+    assert.equal(initial.grants.length, 8);
+
+    const offRes = await fetch(`${base}/v1/authority`, { method: "POST", headers, body: JSON.stringify({ autoT2: false }) });
+    assert.equal(offRes.status, 200);
+    assert.equal(((await offRes.json()) as { authority: { revision: number; autoT2: boolean } }).authority.revision, 1);
+    const sameRes = await fetch(`${base}/v1/authority`, { method: "POST", headers, body: JSON.stringify({ autoT2: false }) });
+    assert.equal(((await sameRes.json()) as { authority: { revision: number } }).authority.revision, 1);
+    const badToggle = await fetch(`${base}/v1/authority`, { method: "POST", headers, body: JSON.stringify({ autoT2: false, extra: true }) });
+    assert.equal(badToggle.status, 400);
+
+    const t3 = await fetch(`${base}/v1/grants`, { method: "POST", headers, body: JSON.stringify({ tool: "browser.evaluate", tier: "T3" }) });
+    assert.equal(t3.status, 400);
+    const wrongTier = await fetch(`${base}/v1/grants`, { method: "POST", headers, body: JSON.stringify({ tool: "desktop.open_app", tier: "T2" }) });
+    assert.equal(wrongTier.status, 400);
+
+    const addedRes = await fetch(`${base}/v1/grants`, { method: "POST", headers, body: JSON.stringify({ tool: "bash.run", tier: "T2" }) });
+    assert.equal(addedRes.status, 200);
+    const added = await addedRes.json() as { grant: { id: string }; created: boolean; authority: { revision: number } };
+    assert.equal(added.created, true);
+    assert.equal(added.authority.revision, 2);
+    const duplicateRes = await fetch(`${base}/v1/grants`, { method: "POST", headers, body: JSON.stringify({ tool: "bash.run", tier: "T2" }) });
+    const duplicate = await duplicateRes.json() as { grant: { id: string }; created: boolean; authority: { revision: number } };
+    assert.equal(duplicate.created, false);
+    assert.equal(duplicate.grant.id, added.grant.id);
+    assert.equal(duplicate.authority.revision, 2);
+
+    const revokedRes = await fetch(`${base}/v1/grants/${added.grant.id}`, { method: "DELETE", headers });
+    assert.equal(revokedRes.status, 200);
+    const revoked = await revokedRes.json() as { revoked: boolean; authority: { revision: number } };
+    assert.equal(revoked.revoked, true);
+    assert.equal(revoked.authority.revision, 3);
+    const againRes = await fetch(`${base}/v1/grants/${added.grant.id}`, { method: "DELETE", headers });
+    const again = await againRes.json() as { revoked: boolean; authority: { revision: number } };
+    assert.equal(again.revoked, false);
+    assert.equal(again.authority.revision, 3);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("daemon task auto follows authority and cannot be forced on when authority autoT2 is off", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-auto-"));
+  const config = defaultConfig(root);
+  config.provider = { type: "openai-compatible", baseUrl: "http://127.0.0.1:9", model: "unreachable-test-provider" };
+  const handle = await startButlerServer({ ...config, server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const runTask = async (body: Record<string, unknown>): Promise<string> => {
+      const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal(started.status, 202);
+      const task = (await started.json() as { task: { id: string } }).task;
+      const finished = await waitFor(() => {
+        const current = handle.service.getTask(task.id);
+        return current?.endedAt ? current : undefined;
+      });
+      assert.ok(finished);
+      assert.ok(finished.transcriptPath);
+      return readFileSync(finished.transcriptPath, "utf8");
+    };
+
+    const defaultTranscript = await runTask({ prompt: "default auto", maxSteps: 1 });
+    assert.match(defaultTranscript, /"type":"auto_mode"/);
+    assert.match(defaultTranscript, /"type":"auto_confirm"/);
+
+    const offRes = await fetch(`${base}/v1/authority`, { method: "POST", headers, body: JSON.stringify({ autoT2: false }) });
+    assert.equal(offRes.status, 200);
+    const forcedTranscript = await runTask({ prompt: "try force auto", maxSteps: 1, auto: true });
+    assert.doesNotMatch(forcedTranscript, /"type":"auto_mode"/);
+    assert.doesNotMatch(forcedTranscript, /"type":"auto_confirm"/);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("revoking a seeded T1 grant makes the next direct fs.write ask digest-bound approval", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-revoke-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const first = await fetch(`${base}/v1/tools/call`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ tool: "fs.write", args: { path: "first.txt", content: "one" } }),
+    });
+    assert.equal(first.status, 200);
+    await first.body?.cancel();
+
+    const revoke = await fetch(`${base}/v1/grants/default:T1:fs.write`, { method: "DELETE", headers });
+    assert.equal(revoke.status, 200);
+    assert.equal(((await revoke.json()) as { revoked: boolean }).revoked, true);
+
+    const pendingCall = fetch(`${base}/v1/tools/call`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ tool: "fs.write", args: { path: "second.txt", content: "two" } }),
+    }).then(async (response) => ({ response, body: await response.json() as Record<string, unknown> }));
+
+    const approval = await waitFor(async () => {
+      const response = await fetch(`${base}/v1/approvals`, { headers });
+      const body = await response.json() as { approvals?: Array<{ digest: string; tier: string }> };
+      return body.approvals?.[0];
+    });
+    assert.equal(approval?.tier, "T1");
+    const approve = await fetch(`${base}/v1/approvals/${approval.digest}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ approve: true }),
+    });
+    assert.equal(approve.status, 200);
+    const completed = await pendingCall;
+    assert.equal(completed.response.status, 200);
+    assert.equal((completed.body.action as Record<string, unknown>).status, "executed");
+    assert.equal(readFileSync(path.join(root, "second.txt"), "utf8"), "two");
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
