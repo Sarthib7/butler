@@ -1,10 +1,12 @@
 import AppKit
 import AVFoundation
+import CoreGraphics
 import Speech
 import SwiftUI
 
 enum ButlerPermission: String, CaseIterable, Identifiable {
   case accessibility = "Accessibility"
+  case screenRecording = "Screen Recording"
   case microphone = "Microphone"
   case speech = "Speech Recognition"
 
@@ -13,6 +15,7 @@ enum ButlerPermission: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .accessibility: "cursorarrow.rays"
+    case .screenRecording: "record.circle"
     case .microphone: "mic"
     case .speech: "waveform"
     }
@@ -21,6 +24,7 @@ enum ButlerPermission: String, CaseIterable, Identifiable {
   var detail: String {
     switch self {
     case .accessibility: "Control apps & cursor"
+    case .screenRecording: "Capture screenshots (quit and reopen Butler after granting)"
     case .microphone: "Listen while you speak"
     case .speech: "On-device voice to text when available"
     }
@@ -29,6 +33,7 @@ enum ButlerPermission: String, CaseIterable, Identifiable {
   @MainActor var granted: Bool {
     switch self {
     case .accessibility: return AXIsProcessTrusted()
+    case .screenRecording: return CGPreflightScreenCaptureAccess()
     case .microphone: return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     case .speech: return SFSpeechRecognizer.authorizationStatus() == .authorized
     }
@@ -40,6 +45,9 @@ enum ButlerPermission: String, CaseIterable, Identifiable {
     case .accessibility:
       if AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) { return }
       pane = "Privacy_Accessibility"
+    case .screenRecording:
+      if CGRequestScreenCaptureAccess() { return }
+      pane = "Privacy_ScreenCapture"
     case .microphone:
       if await AVCaptureDevice.requestAccess(for: .audio) { return }
       pane = "Privacy_Microphone"
@@ -104,11 +112,12 @@ final class ButlerUtilityWindow: NSObject, NSWindowDelegate {
 final class OnboardingWindowController {
   private let window = ButlerUtilityWindow()
 
-  func show(settings: AppSettings, daemon: DaemonManager, permissionsChanged: @escaping () -> Void,
-            openDiagnostics: @escaping () -> Void) {
-    window.show(title: "Butler Setup", size: NSSize(width: 440, height: 510)) {
-      OnboardingForm(settings: settings, daemon: daemon, permissionsChanged: permissionsChanged,
-                     openDiagnostics: openDiagnostics, close: { [weak self] in self?.window.close() })
+  func show(settings: AppSettings, daemon: DaemonManager,
+            permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void) {
+    window.show(title: "Butler Setup", size: NSSize(width: 480, height: 700)) {
+      OnboardingForm(settings: settings, daemon: daemon,
+                     permissionsChanged: permissionsChanged, openDiagnostics: openDiagnostics,
+                     close: { [weak self] in self?.window.close() })
     }
   }
 }
@@ -251,8 +260,23 @@ private struct SetupProvider: View {
   @Binding var model: String
   @Binding var endpoint: String
   let saved: Bool
+  let models: [String]
+  let modelsLoading: Bool
+  let modelError: String?
   let clearKey: () -> Void
+  let refreshModels: () -> Void
+  let selectModel: (String) -> Void
   @State private var showKey = false
+
+  private var endpointHint: String {
+    switch provider {
+    case .ollama: "Default: http://localhost:11434/v1 · loopback needs no key"
+    case .lmStudio: "Default: http://localhost:1234/v1 · loopback needs no key"
+    case .lemonade: "Default: http://localhost:13305/v1 · loopback needs no key"
+    case .custom: "Local example: http://127.0.0.1:11434/v1"
+    case .openai, .anthropic: ""
+    }
+  }
 
   var body: some View {
     GlassCard {
@@ -260,21 +284,78 @@ private struct SetupProvider: View {
         Label("API Access", systemImage: "key.horizontal").font(.system(size: 13, weight: .semibold))
         GlassSegments(values: ButlerProvider.allCases, selection: $provider, title: \.displayName)
           .accessibilityLabel("Provider")
-        if provider == .custom {
+        if provider.usesEditableEndpoint {
           VStack(alignment: .leading, spacing: 5) {
             Text("Endpoint URL").foregroundStyle(ButlerGlass.muted)
             RecessedField(icon: "link") {
-              TextField("https://openrouter.ai/api/v1", text: $endpoint)
+              TextField(provider.defaultBaseURL, text: $endpoint)
                 .accessibilityLabel("Endpoint URL")
             }
-            Text("Local example: http://127.0.0.1:11434/v1")
+            Text(endpointHint)
               .font(.system(size: 10, design: .monospaced)).foregroundStyle(ButlerGlass.muted)
+              .lineLimit(2)
           }
           VStack(alignment: .leading, spacing: 5) {
-            Text("Model ID").foregroundStyle(ButlerGlass.muted)
+            HStack(spacing: 8) {
+              Text("Model ID").foregroundStyle(ButlerGlass.muted)
+              Spacer()
+              Button(action: refreshModels) {
+                HStack(spacing: 5) {
+                  if modelsLoading {
+                    ProgressView().controlSize(.small)
+                  } else {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                  }
+                  Text("Refresh models").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(ButlerGlass.cyan)
+              }
+              .buttonStyle(.plain)
+              .disabled(modelsLoading)
+              .accessibilityLabel("Refresh models")
+            }
             RecessedField(icon: "cpu") {
-              TextField("e.g. openai/gpt-4.1 or llama3.3", text: $model)
+              TextField("e.g. llama3.3 or qwen2.5-coder", text: $model)
                 .accessibilityLabel("Model ID")
+            }
+            if !models.isEmpty {
+              VStack(alignment: .leading, spacing: 3) {
+                ForEach(models.prefix(6), id: \.self) { name in
+                  Button {
+                    selectModel(name)
+                  } label: {
+                    HStack(spacing: 5) {
+                      Image(systemName: model == name ? "checkmark" : "circle")
+                        .font(.system(size: 8.5, weight: .bold))
+                      Text(name)
+                        .font(.system(size: 10, design: .monospaced))
+                        .lineLimit(1)
+                    }
+                    .foregroundStyle(model == name ? ButlerGlass.cyan : Color.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityLabel("Use model \(name)")
+                  .accessibilityAddTraits(model == name ? .isSelected : [])
+                }
+                if models.count > 6 {
+                  Text("\(models.count - 6) more available. Type a model ID or refine the server list.")
+                    .font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
+                }
+              }
+              .padding(8)
+              .background(ButlerGlass.inset, in: RoundedRectangle(cornerRadius: 8))
+              .overlay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(ButlerGlass.border, lineWidth: 1).allowsHitTesting(false)
+              }
+            }
+            if let modelError {
+              Text(modelError)
+                .font(.system(size: 10))
+                .foregroundStyle(ButlerGlass.rose)
+                .lineLimit(3)
+                .textSelection(.enabled)
             }
           }
         }
@@ -313,7 +394,7 @@ private struct SetupProvider: View {
             Button("Clear", action: clearKey).buttonStyle(GlassButtonStyle())
           }
         }
-        if provider != .custom {
+        if !provider.usesEditableEndpoint {
           RecommendedModel(provider: provider, model: $model)
         }
       }
@@ -377,9 +458,13 @@ private struct OnboardingForm: View {
   @State private var error: String?
   @State private var started = false
   @State private var confirmClear = false
+  @State private var modelsFound: [String] = []
+  @State private var modelsLoading = false
+  @State private var modelError: String?
 
-  init(settings: AppSettings, daemon: DaemonManager, permissionsChanged: @escaping () -> Void,
-       openDiagnostics: @escaping () -> Void, close: @escaping () -> Void) {
+  init(settings: AppSettings, daemon: DaemonManager,
+       permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void,
+       close: @escaping () -> Void) {
     self.settings = settings
     self.daemon = daemon
     self.permissionsChanged = permissionsChanged
@@ -387,11 +472,18 @@ private struct OnboardingForm: View {
     self.close = close
     _provider = State(initialValue: settings.provider)
     _models = State(initialValue: [settings.provider: settings.model])
-    _endpoint = State(initialValue: settings.customBaseURL)
+    _endpoint = State(initialValue: settings.baseURL(for: settings.provider))
   }
 
   private var credentialScope: String {
-    provider == .custom ? "custom:\(CustomEndpoint(endpoint)?.origin ?? "")" : provider.rawValue
+    provider.usesEditableEndpoint ? "\(provider.rawValue):\(CustomEndpoint(endpoint)?.origin ?? "")" : provider.rawValue
+  }
+
+  private var canSave: Bool {
+    let draft = (models[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let effective = draft.isEmpty ? provider.defaultModel : draft
+    guard !effective.isEmpty else { return false }
+    return saved || !key.isEmpty || !provider.requiresAPIKey(at: endpoint)
   }
 
   var body: some View {
@@ -402,7 +494,10 @@ private struct OnboardingForm: View {
       ScrollView {
         VStack(spacing: 11) {
           SetupProvider(provider: $provider, key: $key, model: model, endpoint: $endpoint, saved: saved,
-                        clearKey: { confirmClear = true })
+                        models: modelsFound, modelsLoading: modelsLoading, modelError: modelError,
+                        clearKey: { confirmClear = true },
+                        refreshModels: { Task { await refreshModels() } },
+                        selectModel: { models[provider] = $0 })
             .disabled(daemon.status == .starting)
           SetupPermissions(granted: granted, refresh: refreshPermissions)
         }
@@ -411,7 +506,7 @@ private struct OnboardingForm: View {
       }
       SetupFooter(error: error ?? daemonError, started: running,
                   ready: running && granted.contains(.accessibility), starting: daemon.status == .starting,
-                  canSave: saved || !key.isEmpty || !provider.requiresAPIKey(at: endpoint),
+                  canSave: canSave,
                   openDiagnostics: openDiagnostics) {
         if running { close() }
         else { Task { await saveAndStart() } }
@@ -429,20 +524,32 @@ private struct OnboardingForm: View {
     }
     .onChange(of: provider) {
       key = ""
+      endpoint = settings.baseURL(for: provider)
+      modelsFound = []
+      modelError = nil
       discardResult()
     }
     .onChange(of: credentialScope, initial: true) { previous, current in
       if previous != current { key = "" }
       saved = settings.hasAPIKey(for: provider, endpoint: endpoint)
     }
-    .onChange(of: key) { discardResult() }
+    .onChange(of: key) {
+      modelsFound = []
+      modelError = nil
+      discardResult()
+    }
     .onChange(of: models) { discardResult() }
-    .onChange(of: endpoint) { discardResult() }
+    .onChange(of: endpoint) {
+      modelsFound = []
+      modelError = nil
+      discardResult()
+    }
     .confirmationDialog("Clear the saved \(provider.displayName) key?", isPresented: $confirmClear, titleVisibility: .visible) {
       Button("Clear Key", role: .destructive) {
         do {
-          let inUse = settings.provider == provider && (provider != .custom ||
-            CustomEndpoint(settings.customBaseURL)?.origin == CustomEndpoint(endpoint)?.origin)
+          let sameEndpoint = !provider.usesEditableEndpoint ||
+            CustomEndpoint(settings.baseURL(for: provider))?.origin == CustomEndpoint(endpoint)?.origin
+          let inUse = settings.provider == provider && sameEndpoint
           try settings.deleteAPIKey(for: provider)
           if inUse, daemon.status == .running(external: false) { daemon.stop() }
           saved = false
@@ -469,6 +576,30 @@ private struct OnboardingForm: View {
     if current != granted {
       granted = current
       permissionsChanged()
+    }
+  }
+
+  private func refreshModels() async {
+    guard !modelsLoading else { return }
+    let providerAtStart = provider
+    let endpointAtStart = endpoint
+    let keyAtStart = key
+    let savedKey = settings.loadAPIKey(for: providerAtStart, endpoint: endpointAtStart) ?? ""
+    let keyValue = keyAtStart.isEmpty ? savedKey : keyAtStart
+    modelsLoading = true
+    modelError = nil
+    defer { modelsLoading = false }
+    do {
+      let found = try await ModelDiscovery.listModels(endpoint: endpointAtStart, key: keyValue)
+      guard provider == providerAtStart, endpoint == endpointAtStart, key == keyAtStart else { return }
+      modelsFound = found
+      if found.isEmpty {
+        modelError = "No models listed. Enter a model ID manually."
+      }
+    } catch {
+      guard provider == providerAtStart, endpoint == endpointAtStart, key == keyAtStart else { return }
+      modelsFound = []
+      modelError = AppLogger.scrubSecrets(error.localizedDescription)
     }
   }
 

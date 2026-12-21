@@ -55,7 +55,7 @@ private struct DiagnosticsStatus: View {
     let missing = ButlerPermission.allCases.filter { !permissions.contains($0) }
     HStack(spacing: 8) {
       DiagnosticsMetric(title: "Engine", icon: "bolt", value: engine.value, detail: engine.detail, color: engine.color)
-      DiagnosticsMetric(title: "Permissions", icon: "lock.shield", value: "\(permissions.count) of 3 granted",
+      DiagnosticsMetric(title: "Permissions", icon: "lock.shield", value: "\(permissions.count) of \(ButlerPermission.allCases.count) granted",
                         detail: missing.isEmpty ? "All enabled" : missing.map(\.rawValue).joined(separator: ", "),
                         color: missing.isEmpty ? ButlerGlass.emerald : ButlerGlass.amber)
       DiagnosticsMetric(title: "Provider / Model", icon: "cpu", value: provider, detail: model, color: ButlerGlass.violet)

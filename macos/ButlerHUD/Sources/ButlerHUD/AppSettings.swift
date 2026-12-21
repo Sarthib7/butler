@@ -5,6 +5,9 @@ import Security
 enum ButlerProvider: String, CaseIterable, Identifiable {
   case openai
   case anthropic
+  case ollama
+  case lmStudio
+  case lemonade
   case custom
 
   var id: Self { self }
@@ -12,6 +15,9 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "OpenAI"
     case .anthropic: "Anthropic"
+    case .ollama: "Ollama"
+    case .lmStudio: "LM Studio"
+    case .lemonade: "Lemonade"
     case .custom: "Custom"
     }
   }
@@ -19,6 +25,9 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "OPENAI_API_KEY"
     case .anthropic: "ANTHROPIC_API_KEY"
+    case .ollama: "OLLAMA_API_KEY"
+    case .lmStudio: "LMSTUDIO_API_KEY"
+    case .lemonade: "LEMONADE_API_KEY"
     case .custom: "BUTLER_CUSTOM_API_KEY"
     }
   }
@@ -27,6 +36,9 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "https://api.openai.com/v1"
     case .anthropic: "https://api.anthropic.com"
+    case .ollama: "http://localhost:11434/v1"
+    case .lmStudio: "http://localhost:1234/v1"
+    case .lemonade: "http://localhost:13305/v1"
     case .custom: "https://openrouter.ai/api/v1"
     }
   }
@@ -35,12 +47,31 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"]
     case .anthropic: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
-    case .custom: []
+    case .ollama, .lmStudio, .lemonade, .custom: []
+    }
+  }
+  var usesEditableEndpoint: Bool {
+    switch self {
+    case .ollama, .lmStudio, .lemonade, .custom: true
+    case .openai, .anthropic: false
+    }
+  }
+  var endpointDefaultsKey: String? {
+    switch self {
+    case .ollama: "ollamaBaseURL"
+    case .lmStudio: "lmStudioBaseURL"
+    case .lemonade: "lemonadeBaseURL"
+    case .custom: "customBaseURL"
+    case .openai, .anthropic: nil
     }
   }
 
   func requiresAPIKey(at baseURL: String) -> Bool {
-    self != .custom || CustomEndpoint(baseURL)?.isLoopback != true
+    switch self {
+    case .openai, .anthropic: return true
+    case .ollama, .lmStudio, .lemonade, .custom:
+      return CustomEndpoint(baseURL)?.isLoopback != true
+    }
   }
 }
 
@@ -84,12 +115,21 @@ final class AppSettings {
   private(set) var customBaseURL: String {
     didSet { defaults.set(customBaseURL, forKey: "customBaseURL") }
   }
+  private(set) var ollamaBaseURL: String {
+    didSet { defaults.set(ollamaBaseURL, forKey: "ollamaBaseURL") }
+  }
+  private(set) var lmStudioBaseURL: String {
+    didSet { defaults.set(lmStudioBaseURL, forKey: "lmStudioBaseURL") }
+  }
+  private(set) var lemonadeBaseURL: String {
+    didSet { defaults.set(lemonadeBaseURL, forKey: "lemonadeBaseURL") }
+  }
   var effectiveModel: String {
     let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? provider.defaultModel : trimmed
   }
-  var effectiveBaseURL: String { provider == .custom ? customBaseURL : provider.defaultBaseURL }
-  var requiresAPIKey: Bool { provider.requiresAPIKey(at: customBaseURL) }
+  var effectiveBaseURL: String { baseURL(for: provider) }
+  var requiresAPIKey: Bool { provider.requiresAPIKey(at: effectiveBaseURL) }
   var onboardingCompleted: Bool {
     didSet { defaults.set(onboardingCompleted, forKey: "onboardingCompleted") }
   }
@@ -100,7 +140,30 @@ final class AppSettings {
     self.provider = provider
     model = defaults.string(forKey: "model") ?? provider.defaultModel
     customBaseURL = defaults.string(forKey: "customBaseURL") ?? ButlerProvider.custom.defaultBaseURL
+    ollamaBaseURL = defaults.string(forKey: "ollamaBaseURL") ?? ButlerProvider.ollama.defaultBaseURL
+    lmStudioBaseURL = defaults.string(forKey: "lmStudioBaseURL") ?? ButlerProvider.lmStudio.defaultBaseURL
+    lemonadeBaseURL = defaults.string(forKey: "lemonadeBaseURL") ?? ButlerProvider.lemonade.defaultBaseURL
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
+  }
+
+  func baseURL(for provider: ButlerProvider) -> String {
+    switch provider {
+    case .ollama: ollamaBaseURL
+    case .lmStudio: lmStudioBaseURL
+    case .lemonade: lemonadeBaseURL
+    case .custom: customBaseURL
+    case .openai, .anthropic: provider.defaultBaseURL
+    }
+  }
+
+  private func setBaseURL(_ value: String, for provider: ButlerProvider) {
+    switch provider {
+    case .ollama: ollamaBaseURL = value
+    case .lmStudio: lmStudioBaseURL = value
+    case .lemonade: lemonadeBaseURL = value
+    case .custom: customBaseURL = value
+    case .openai, .anthropic: break
+    }
   }
 
   private func query(for provider: ButlerProvider) -> [String: Any] {
@@ -115,15 +178,15 @@ final class AppSettings {
     let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
     let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
     if !key.isEmpty { AppLogger.registerSecrets(key) }
-    let parsed = provider == .custom ? CustomEndpoint(endpoint) : nil
-    guard provider != .custom || parsed != nil else { throw SettingsError.invalidEndpoint }
+    let parsed = provider.usesEditableEndpoint ? CustomEndpoint(endpoint) : nil
+    guard !provider.usesEditableEndpoint || parsed != nil else { throw SettingsError.invalidEndpoint }
     let saved = loadAPIKey(for: provider, endpoint: endpoint)
     guard AppLogger.scrubSecrets(model) == model, model.utf8.count <= 256,
           model.rangeOfCharacter(from: .controlCharacters) == nil else { throw SettingsError.invalidModel }
-    guard provider != .custom || !model.isEmpty else { throw SettingsError.missingModel }
+    guard !provider.usesEditableEndpoint || !model.isEmpty else { throw SettingsError.missingModel }
     if !key.isEmpty { try saveAPIKey(key, for: provider, endpoint: endpoint) }
     else if provider.requiresAPIKey(at: endpoint), saved == nil { throw SettingsError.missingKey }
-    if provider == .custom, let parsed { customBaseURL = parsed.baseURL }
+    if let parsed { setBaseURL(parsed.baseURL, for: provider) }
     self.provider = provider
     self.model = model
   }
@@ -135,8 +198,8 @@ final class AppSettings {
     }
     let query = query(for: provider)
     var value = [kSecValueData as String: Data(key.utf8)]
-    if provider == .custom {
-      guard let address = CustomEndpoint(endpoint ?? customBaseURL) else { throw SettingsError.invalidEndpoint }
+    if provider.usesEditableEndpoint {
+      guard let address = CustomEndpoint(endpoint ?? baseURL(for: provider)) else { throw SettingsError.invalidEndpoint }
       value[kSecAttrGeneric as String] = Data(address.origin.utf8)
     }
     var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
@@ -152,8 +215,8 @@ final class AppSettings {
     request[kSecReturnData as String] = true
     request[kSecMatchLimit as String] = kSecMatchLimitOne
     let origin: String?
-    if provider == .custom {
-      guard let address = CustomEndpoint(endpoint ?? customBaseURL) else { return nil }
+    if provider.usesEditableEndpoint {
+      guard let address = CustomEndpoint(endpoint ?? baseURL(for: provider)) else { return nil }
       origin = address.origin
       request[kSecReturnAttributes as String] = true
     } else {

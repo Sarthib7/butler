@@ -22,6 +22,59 @@ struct ProviderSettingsChecks {
     precondition(settings.effectiveBaseURL == "https://openrouter.ai/api/v1")
     precondition(settings.requiresAPIKey)
 
+    for (provider, expectedURL) in [
+      (ButlerProvider.ollama, "http://localhost:11434/v1"),
+      (ButlerProvider.lmStudio, "http://localhost:1234/v1"),
+      (ButlerProvider.lemonade, "http://localhost:13305/v1"),
+    ] {
+      defaults.set(provider.rawValue, forKey: "provider")
+      defaults.set("", forKey: "model")
+      settings = AppSettings(defaults: defaults)
+      precondition(settings.effectiveBaseURL == expectedURL, "Unexpected preset URL for \(provider): \(settings.effectiveBaseURL)")
+      precondition(settings.effectiveModel.isEmpty)
+      precondition(!settings.requiresAPIKey)
+      precondition(provider.requiresAPIKey(at: "https://models.example.com/v1"))
+      precondition(provider.requiresAPIKey(at: "http://models.example.com/v1"))
+      precondition(!provider.requiresAPIKey(at: "http://127.0.0.1:11434/v1"))
+    }
+
+    defaults.set(ButlerProvider.ollama.rawValue, forKey: "provider")
+    settings = AppSettings(defaults: defaults)
+    do {
+      try settings.saveConfiguration(provider: .ollama, model: "", endpoint: "http://localhost:11434/v1", key: "")
+      preconditionFailure("Expected missing model rejection for local provider")
+    } catch SettingsError.missingModel {}
+    do {
+      try settings.saveConfiguration(provider: .ollama, model: "llama3.3", endpoint: "http://example.com/v1", key: "")
+      preconditionFailure("Expected non-loopback HTTP rejection")
+    } catch SettingsError.invalidEndpoint {}
+    do {
+      try settings.saveConfiguration(provider: .ollama, model: "llama3.3", endpoint: "https://models.example.com/v1", key: "")
+      preconditionFailure("Expected missing key rejection for non-loopback endpoint")
+    } catch SettingsError.missingKey {}
+    try settings.saveConfiguration(provider: .ollama, model: "llama3.3", endpoint: "http://127.0.0.1:11434/v1/", key: "")
+    precondition(settings.provider == .ollama)
+    precondition(settings.effectiveBaseURL == "http://127.0.0.1:11434/v1")
+    precondition(settings.effectiveModel == "llama3.3")
+    precondition(!settings.requiresAPIKey)
+    precondition(AppSettings(defaults: defaults).ollamaBaseURL == "http://127.0.0.1:11434/v1")
+
+    let request = ModelDiscovery.request(endpoint: "http://localhost:11434/v1", key: "")
+    precondition(request?.url?.absoluteString == "http://localhost:11434/v1/models")
+    precondition(request?.httpMethod == "GET")
+    precondition(request?.value(forHTTPHeaderField: "authorization") == nil)
+    let keyedRequest = ModelDiscovery.request(endpoint: "https://models.example.com/v1", key: "dummy-token")
+    precondition(keyedRequest?.url?.absoluteString == "https://models.example.com/v1/models")
+    precondition(keyedRequest?.value(forHTTPHeaderField: "authorization") == "Bearer dummy-token")
+    precondition(ModelDiscovery.request(endpoint: "http://example.com/v1", key: "") == nil)
+    precondition(ModelDiscovery.request(endpoint: "file:///v1", key: "") == nil)
+    precondition(ModelDiscovery.request(endpoint: "https://models.example.com/v1", key: "bad key") == nil)
+    let parsedModels = try ModelDiscovery.parseModels(Data(#"{"data":[{"id":" b "},{"id":"a"},{"id":"a"},{"id":""},{"id":"bad\nid"}]}"#.utf8))
+    precondition(parsedModels == ["a", "b"], "Unexpected parsed models: \(parsedModels)")
+    precondition((try? ModelDiscovery.parseModels(Data("{}".utf8))) == nil)
+    precondition((try? ModelDiscovery.parseModels(Data("not json".utf8))) == nil)
+    precondition((try? ModelDiscovery.parseModels(Data(repeating: 65, count: ModelDiscovery.maxBytes + 1))) == nil)
+
     precondition(CustomEndpoint(" https://openrouter.ai/api/v1/// ")?.baseURL == "https://openrouter.ai/api/v1")
     precondition(CustomEndpoint("https://EXAMPLE.com/v1")?.origin == CustomEndpoint("https://example.com:443/v2")?.origin)
     precondition(CustomEndpoint("https://example.com/v1")?.origin != CustomEndpoint("https://example.com:8443/v1")?.origin)
@@ -35,6 +88,6 @@ struct ProviderSettingsChecks {
                 "https://example.com/v1#key", "https://example.com/v1/sk-fixture"] {
       precondition(CustomEndpoint(url) == nil, "Unexpected endpoint acceptance: \(url)")
     }
-    print("Provider settings: model defaults, URL normalization, origin scope, and key requirements passed")
+    print("Provider settings: presets, URL normalization, origin scope, discovery parsing, and key requirements passed")
   }
 }
