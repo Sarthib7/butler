@@ -5,19 +5,19 @@ import Foundation
 final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
   private let synthesizer = AVSpeechSynthesizer()
   private var onFinishedCallback: (@MainActor () -> Void)?
-  var enabled: Bool = true
+  var enabled: Bool = false
 
   override init() {
     super.init()
     synthesizer.delegate = self
   }
 
-  func speak(_ rawText: String, maxWords: Int = 5, onFinished: (@MainActor () -> Void)? = nil) {
+  func speak(_ rawText: String, onFinished: (@MainActor () -> Void)? = nil) {
     guard enabled else {
       onFinished?()
       return
     }
-    let text = Self.cleanForSpeech(rawText, maxWords: maxWords)
+    let text = Self.cleanForSpeech(rawText)
     guard !text.isEmpty else {
       onFinished?()
       return
@@ -55,7 +55,7 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     }
   }
 
-  static func cleanForSpeech(_ text: String, maxWords: Int = 5) -> String {
+  static func cleanForSpeech(_ text: String) -> String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.contains("401") && trimmed.lowercased().contains("auth") {
       return "Butler could not authenticate with the model provider. Check your API key."
@@ -63,13 +63,8 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     if trimmed.contains("ECONNREFUSED") || trimmed.contains("fetch failed") {
       return "Butler could not reach the model provider."
     }
-    let singleLine = trimmed
+    return trimmed
       .replacingOccurrences(of: "[`*#_]", with: "", options: .regularExpression)
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-    let words = singleLine.split(separator: " ")
-    if maxWords > 0 && words.count > maxWords {
-      return words.prefix(maxWords).joined(separator: " ")
-    }
-    return singleLine
   }
 }

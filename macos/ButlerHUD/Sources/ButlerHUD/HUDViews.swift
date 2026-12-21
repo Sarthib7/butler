@@ -172,10 +172,11 @@ struct HUDPillView: View {
             .fill(ButlerGlass.emerald)
             .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 12.5, weight: .medium))
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white.opacity(0.95))
-            .lineLimit(1)
-            .frame(maxWidth: 230, alignment: .leading)
+            .lineLimit(3)
+            .frame(maxWidth: 560, alignment: .leading)
+            .help(message)
           Button {
             state.dismiss()
           } label: {
@@ -194,10 +195,10 @@ struct HUDPillView: View {
             .fill(ButlerGlass.amber)
             .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .lineLimit(3)
-            .frame(maxWidth: 300, alignment: .leading)
+            .frame(maxWidth: 560, alignment: .leading)
           Button {
             state.dismiss()
           } label: {
@@ -413,7 +414,7 @@ final class HUDPanelController {
     let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
     let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     let x = visibleFrame.midX - size.width / 2
-    let y = visibleFrame.minY + 28
+    let y = visibleFrame.maxY - size.height - 16
     let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
     if panel.frame != frame { panel.setFrame(frame, display: true) }
   }

@@ -59,6 +59,16 @@ struct ProviderSettingsChecks {
     precondition(!settings.requiresAPIKey)
     precondition(AppSettings(defaults: defaults).ollamaBaseURL == "http://127.0.0.1:11434/v1")
 
+    defaults.set("legacy-voice-id", forKey: "voiceIdentifier")
+    defaults.set(1.2, forKey: "speechRate")
+    settings = AppSettings(defaults: defaults)
+    precondition(!settings.speakReplies)
+    settings.speakReplies = true
+    precondition(settings.speakReplies)
+    precondition(AppSettings(defaults: defaults).speakReplies)
+    settings.speakReplies = false
+    precondition(!AppSettings(defaults: defaults).speakReplies)
+
     let request = ModelDiscovery.request(endpoint: "http://localhost:11434/v1", key: "")
     precondition(request?.url?.absoluteString == "http://localhost:11434/v1/models")
     precondition(request?.httpMethod == "GET")
@@ -88,6 +98,6 @@ struct ProviderSettingsChecks {
                 "https://example.com/v1#key", "https://example.com/v1/sk-fixture"] {
       precondition(CustomEndpoint(url) == nil, "Unexpected endpoint acceptance: \(url)")
     }
-    print("Provider settings: presets, URL normalization, origin scope, discovery parsing, and key requirements passed")
+    print("Provider settings: presets, URL normalization, origin scope, discovery parsing, reply toggle, and key requirements passed")
   }
 }

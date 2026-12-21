@@ -112,10 +112,10 @@ final class ButlerUtilityWindow: NSObject, NSWindowDelegate {
 final class OnboardingWindowController {
   private let window = ButlerUtilityWindow()
 
-  func show(settings: AppSettings, daemon: DaemonManager,
+  func show(settings: AppSettings, daemon: DaemonManager, speaker: VoiceSpeaker,
             permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void) {
     window.show(title: "Butler Setup", size: NSSize(width: 480, height: 700)) {
-      OnboardingForm(settings: settings, daemon: daemon,
+      OnboardingForm(settings: settings, daemon: daemon, speaker: speaker,
                      permissionsChanged: permissionsChanged, openDiagnostics: openDiagnostics,
                      close: { [weak self] in self?.window.close() })
     }
@@ -405,6 +405,51 @@ private struct SetupProvider: View {
   }
 }
 
+private struct SetupVoice: View {
+  let settings: AppSettings
+  let speaker: VoiceSpeaker
+
+  var body: some View {
+    GlassCard {
+      VStack(alignment: .leading, spacing: 10) {
+        Label("Voice", systemImage: "waveform.badge.mic").font(.system(size: 13, weight: .semibold))
+        HStack(alignment: .top, spacing: 12) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Speak replies aloud").font(.system(size: 12, weight: .semibold))
+            Text("Off by default. Replies appear as text in the HUD. One fixed system voice when enabled.")
+              .font(.system(size: 11)).foregroundStyle(ButlerGlass.muted)
+          }
+          Spacer(minLength: 8)
+          Toggle("", isOn: Binding(
+            get: { settings.speakReplies },
+            set: { next in
+              settings.speakReplies = next
+              speaker.enabled = next
+              if !next { speaker.stop() }
+            }
+          ))
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .accessibilityLabel("Speak replies aloud")
+        }
+        HStack {
+          Text("Voice: system English (Samantha)")
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(ButlerGlass.muted)
+          Spacer()
+          Button("Preview Voice") {
+            speaker.enabled = settings.speakReplies
+            speaker.speak("Butler is ready. I will speak replies with this voice.")
+          }
+          .buttonStyle(GlassButtonStyle())
+          .disabled(!settings.speakReplies)
+        }
+      }
+      .font(.system(size: 11, weight: .medium))
+    }
+  }
+}
+
 private struct SetupFooter: View {
   let error: String?
   let started: Bool
@@ -446,6 +491,7 @@ private struct SetupFooter: View {
 private struct OnboardingForm: View {
   let settings: AppSettings
   let daemon: DaemonManager
+  let speaker: VoiceSpeaker
   let permissionsChanged: () -> Void
   let openDiagnostics: () -> Void
   let close: () -> Void
@@ -462,11 +508,12 @@ private struct OnboardingForm: View {
   @State private var modelsLoading = false
   @State private var modelError: String?
 
-  init(settings: AppSettings, daemon: DaemonManager,
+  init(settings: AppSettings, daemon: DaemonManager, speaker: VoiceSpeaker,
        permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void,
        close: @escaping () -> Void) {
     self.settings = settings
     self.daemon = daemon
+    self.speaker = speaker
     self.permissionsChanged = permissionsChanged
     self.openDiagnostics = openDiagnostics
     self.close = close
@@ -500,6 +547,7 @@ private struct OnboardingForm: View {
                         selectModel: { models[provider] = $0 })
             .disabled(daemon.status == .starting)
           SetupPermissions(granted: granted, refresh: refreshPermissions)
+          SetupVoice(settings: settings, speaker: speaker)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 1)

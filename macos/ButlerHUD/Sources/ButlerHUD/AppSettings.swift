@@ -124,6 +124,9 @@ final class AppSettings {
   private(set) var lemonadeBaseURL: String {
     didSet { defaults.set(lemonadeBaseURL, forKey: "lemonadeBaseURL") }
   }
+  var speakReplies: Bool {
+    didSet { defaults.set(speakReplies, forKey: "speakReplies") }
+  }
   var effectiveModel: String {
     let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? provider.defaultModel : trimmed
@@ -143,6 +146,7 @@ final class AppSettings {
     ollamaBaseURL = defaults.string(forKey: "ollamaBaseURL") ?? ButlerProvider.ollama.defaultBaseURL
     lmStudioBaseURL = defaults.string(forKey: "lmStudioBaseURL") ?? ButlerProvider.lmStudio.defaultBaseURL
     lemonadeBaseURL = defaults.string(forKey: "lemonadeBaseURL") ?? ButlerProvider.lemonade.defaultBaseURL
+    speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? false
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
   }
 

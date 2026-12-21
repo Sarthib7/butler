@@ -27,7 +27,6 @@ final class HUDState {
   private let voice: VoiceRecognizer
   let speaker: VoiceSpeaker
   private var pollTask: Task<Void, Never>?
-  private var hideTask: Task<Void, Never>?
   private var resumeListeningTask: Task<Void, Never>?
   private var permissionsChecked = false
   private var history: [(role: String, text: String)] = []
@@ -54,8 +53,20 @@ final class HUDState {
     }
   }
 
+  private var showsReply: Bool {
+    switch phase {
+    case .done, .error: return true
+    default: return false
+    }
+  }
+
   func toggleConversation() {
-    if inConversation || phase != .idle {
+    if inConversation {
+      endConversation()
+    } else if showsReply {
+      dismiss()
+      startConversation()
+    } else if phase != .idle {
       endConversation()
     } else {
       startConversation()
@@ -63,7 +74,6 @@ final class HUDState {
   }
 
   func startConversation() {
-    hideTask?.cancel()
     history.removeAll()
     inConversation = true
     beginListeningTurn()
@@ -85,7 +95,6 @@ final class HUDState {
   private func beginListeningTurn() {
     guard inConversation else { return }
     speaker.stop()
-    hideTask?.cancel()
     transcript = ""
     audioLevel = 0.08
     setPhase(.listening)
@@ -139,7 +148,6 @@ final class HUDState {
     resumeListeningTask?.cancel()
     _ = voice.stop()
     speaker.stop()
-    hideTask?.cancel()
     transcript = trimmed
     currentActionLabel = "Thinking…"
     setPhase(.working)
@@ -211,7 +219,6 @@ final class HUDState {
 
   func dismiss() {
     resumeListeningTask?.cancel()
-    hideTask?.cancel()
     pollTask?.cancel()
     pendingApproval = nil
     activeTask = nil
@@ -251,9 +258,9 @@ final class HUDState {
             }
             if isNewApproval {
               if approval.tier == "T3" {
-                speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.", maxWords: 24)
+                speakWithMicClosed("High risk approval needed: \(approval.readback). Type the confirmation code to approve.")
               } else {
-                speakWithMicClosed("Approval needed: \(approval.readback). Say approve or decline.", maxWords: 24) { state in
+                speakWithMicClosed("Approval needed: \(approval.readback). Say approve or decline.") { state in
                   state.listenForVoiceApproval(digest: approval.digest)
                 }
               }
@@ -341,14 +348,14 @@ final class HUDState {
     return nil
   }
 
-  private func speakWithMicClosed(_ message: String, maxWords: Int = 5, resume: ((HUDState) -> Void)? = nil) {
+  private func speakWithMicClosed(_ message: String, resume: ((HUDState) -> Void)? = nil) {
     resumeListeningTask?.cancel()
     _ = voice.stop()
     guard let resume else {
-      speaker.speak(message, maxWords: maxWords)
+      speaker.speak(message)
       return
     }
-    speaker.speak(message, maxWords: maxWords) { [weak self] in
+    speaker.speak(message) { [weak self] in
       self?.resumeListeningTask = Task { @MainActor [weak self] in
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, let self, self.inConversation else { return }
@@ -357,19 +364,42 @@ final class HUDState {
     }
   }
 
+  static func conciseReply(_ message: String) -> String {
+    let cleaned = message
+      .split(whereSeparator: \.isWhitespace)
+      .joined(separator: " ")
+    guard !cleaned.isEmpty else { return "Done" }
+    var text = cleaned
+    var truncated = false
+    let words = text.split(separator: " ")
+    if words.count > 60 {
+      text = words.prefix(60).joined(separator: " ")
+      truncated = true
+    }
+    if text.count > 360 {
+      text = String(text.prefix(360)).trimmingCharacters(in: .whitespacesAndNewlines)
+      truncated = true
+    }
+    return truncated ? text + "…" : text
+  }
+
   private func showDone(_ message: String) {
-    let words = message.split(maxSplits: 5, whereSeparator: \.isWhitespace)
-    setPhase(.done(words.count <= 5 ? message : words.prefix(5).joined(separator: " ") + "…"))
-    speakReply(message, hideAfter: 4.5)
+    setPhase(.done(Self.conciseReply(message)))
+    speakReply(message)
   }
 
   private func showError(_ message: String) {
     onCursorBadgeChanged?(false, "")
     setPhase(.error(message))
-    speakReply(message, hideAfter: 6)
+    speakReply(message)
   }
 
-  private func speakReply(_ message: String, hideAfter seconds: Double) {
+  private func speakReply(_ message: String) {
+    guard speaker.enabled else {
+      if inConversation { inConversation = false }
+      onEdgeGlowChanged?(.off)
+      return
+    }
     if inConversation {
       onEdgeGlowChanged?(.listening)
       let replyPhase = phase
@@ -380,17 +410,6 @@ final class HUDState {
     } else {
       onEdgeGlowChanged?(.off)
       speakWithMicClosed(message)
-      scheduleAutoHide(seconds: seconds)
-    }
-  }
-
-  private func scheduleAutoHide(seconds: Double) {
-    hideTask?.cancel()
-    hideTask = Task {
-      try? await Task.sleep(for: .seconds(seconds))
-      guard !Task.isCancelled else { return }
-      if case .done = phase { dismiss() }
-      if case .error = phase { dismiss() }
     }
   }
 }
