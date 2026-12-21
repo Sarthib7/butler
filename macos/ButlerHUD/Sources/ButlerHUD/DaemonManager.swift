@@ -133,7 +133,7 @@ final class DaemonManager {
     switch provider {
     case .openai: baseURL = settings.effectiveBaseURL
     case .anthropic: baseURL = nil
-    case .custom:
+    case .ollama, .lmStudio, .lemonade, .custom:
       guard let endpoint = CustomEndpoint(settings.effectiveBaseURL) else {
         setError(SettingsError.invalidEndpoint.localizedDescription)
         return false
