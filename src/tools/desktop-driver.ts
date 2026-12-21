@@ -1,4 +1,5 @@
 export type DesktopExecContext = { workspace: string; signal?: AbortSignal };
+export type OpenAppResult = { app: string; window?: string };
 export type MousePoint = { x: number; y: number };
 export type MouseActionData = { start: MousePoint; end: MousePoint; method?: string };
 export type UiTreeElement = { ref?: string; role: string; label: string; x: number; y: number; w: number; h: number };
@@ -15,7 +16,7 @@ export type MenuBarResult = { app: string; items: MenuItem[] };
 
 export interface DesktopDriver {
   readonly platform: "darwin" | "win32";
-  openApp(name: string, context: DesktopExecContext): Promise<void>;
+  openApp(name: string, context: DesktopExecContext): Promise<OpenAppResult>;
   frontmostApp(context: DesktopExecContext): Promise<string>;
   typeText(text: string, context: DesktopExecContext): Promise<void>;
   keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void>;
