@@ -26,7 +26,7 @@ Rules:
 - Do not call desktop.screenshot unless the user explicitly asks for a screenshot.
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 
-When the task is complete, answer in 5 words or fewer.`;
+When the task is complete, answer in one concise sentence suitable for speaking aloud.`;
 
 export interface StepTelemetry {
   step: number;
