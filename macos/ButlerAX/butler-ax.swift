@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.hid
@@ -32,6 +33,13 @@ struct TreeOut: Encodable {
   let windowBounds: WindowBoundsOut?
   let elements: [UIElementOut]
   let visualFallback: VisualFallbackOut
+}
+
+struct EnsureWindowOut: Encodable {
+  let app: String
+  let window: String
+  let windowBounds: WindowBoundsOut?
+  let method: String
 }
 
 struct ScrollOut: Encodable {
@@ -376,6 +384,85 @@ func focusedElement(_ root: AXUIElement, deadline: CFAbsoluteTime) -> AXUIElemen
   return asAXElement(copyAttr(root, kAXFocusedUIElementAttribute, deadline: deadline))
 }
 
+func runningApplication(named query: String) -> NSRunningApplication? {
+  let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  return NSWorkspace.shared.runningApplications.first { app in
+    app.localizedName?.lowercased() == lowered || app.bundleIdentifier?.lowercased() == lowered
+  }
+}
+
+func axWindows(_ appEl: AXUIElement, deadline: CFAbsoluteTime) -> [AXUIElement] {
+  (copyAttr(appEl, kAXWindowsAttribute, deadline: deadline) as? [AnyObject] ?? []).compactMap { asAXElement($0) }
+}
+
+func windowForOutput(_ window: AXUIElement, deadline: CFAbsoluteTime) -> (title: String, bounds: WindowBoundsOut)? {
+  let position = pointAttr(window, kAXPositionAttribute, deadline: deadline)
+  let size = sizeAttr(window, kAXSizeAttribute, deadline: deadline)
+  guard let position, let size, size.width > 10, size.height > 10 else { return nil }
+  let bounds = WindowBoundsOut(
+    x: Int(position.x.rounded()),
+    y: Int(position.y.rounded()),
+    w: Int(size.width.rounded()),
+    h: Int(size.height.rounded())
+  )
+  return (stringAttr(window, kAXTitleAttribute, deadline: deadline), bounds)
+}
+
+func sendReopenEvent(to app: NSRunningApplication) -> Bool {
+  let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+  let event = NSAppleEventDescriptor(
+    eventClass: AEEventClass(kCoreEventClass),
+    eventID: AEEventID(kAEReopenApplication),
+    targetDescriptor: target,
+    returnID: AEReturnID(kAutoGenerateReturnID),
+    transactionID: AETransactionID(kAnyTransactionID)
+  )
+  do {
+    try event.sendEvent(options: [.noReply], timeout: 1.0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+func ensureWindow(_ query: String) -> Never {
+  requireAccessibilityTrust()
+  let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !name.isEmpty, let app = runningApplication(named: name) else {
+    fail("no running application named \(name)")
+  }
+  let appEl = AXUIElementCreateApplication(app.processIdentifier)
+  _ = app.unhide()
+  app.activate(options: [.activateAllWindows])
+  var method = "existing"
+  var sentReopen = false
+  let deadline = CFAbsoluteTimeGetCurrent() + 2.5
+  while CFAbsoluteTimeGetCurrent() < deadline {
+    let probeDeadline = min(deadline, CFAbsoluteTimeGetCurrent() + 0.30)
+    for window in axWindows(appEl, deadline: probeDeadline) {
+      let minimized = (copyAttr(window, kAXMinimizedAttribute, deadline: probeDeadline) as? Bool) ?? false
+      if minimized {
+        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+      }
+      guard let info = windowForOutput(window, deadline: probeDeadline) else { continue }
+      AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+      emitJson(EnsureWindowOut(
+        app: app.localizedName ?? name,
+        window: info.title,
+        windowBounds: info.bounds,
+        method: method
+      ))
+      exit(0)
+    }
+    if !sentReopen {
+      sentReopen = true
+      if sendReopenEvent(to: app) { method = "reopened" }
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  }
+  fail("no visible window for \(name)")
+}
+
 let keyMap: [String: CGKeyCode] = [
   "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
   "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
@@ -474,6 +561,10 @@ case "menu-press":
   }
   if !pressed { fail("menu item not found: \(args[1]) > \(args[2])") }
   emitJson(["ok": true])
+
+case "ensure-window":
+  guard args.count >= 2 else { fail("usage: butler-ax ensure-window <app>") }
+  ensureWindow(args[1])
 
 case "position":
   let pt = cursorPosition()
