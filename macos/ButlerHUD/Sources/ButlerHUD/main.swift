@@ -31,8 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     state.onVisibilityChanged = { [weak self] visible in
       self?.hudController.setVisible(visible)
     }
-    state.onCursorBadgeChanged = { [weak self] visible, label in
-      self?.cursorBadge.update(visible: visible, label: label)
+    state.onCursorBadgeChanged = { [weak self] state in
+      self?.cursorBadge.update(state: state)
     }
     state.onEdgeGlowChanged = { [weak self] mode in
       self?.edgeGlow.update(mode: mode)
@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    cursorBadge.shutdown()
     fnMonitor.stop()
     daemonManager.stop()
   }
