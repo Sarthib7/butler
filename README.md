@@ -16,7 +16,7 @@ Butler is a free, open-source alternative to [OpenAI Skydive](https://openai.com
 [![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-60a5fa?style=flat-square)](#architecture)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-94a3b8?style=flat-square)](LICENSE)
 
-[Download for Mac](#download-for-macos) · [Run AI locally](#run-ai-on-your-mac) · [Everyday examples](#demos) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Safety Model](#safety-model) · [Brand](BRAND.md) · [CLI & API](#cli-and-http-control-plane)
+[Website](https://butler.ironvale.llc) · [Download for Mac](#download-for-macos) · [Run AI locally](#run-ai-on-your-mac) · [Everyday examples](#demos) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Safety Model](#safety-model) · [Brand](BRAND.md) · [CLI & API](#cli-and-http-control-plane)
 
 </div>
 
@@ -73,7 +73,7 @@ You’ll need a Mac with Apple silicon running macOS 14 or later. There’s no n
 
 ### Set up Butler
 
-1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
+1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) from GitHub Releases. Newer builds appear on the [releases page](https://github.com/Sarthib7/butler/releases).
 2. Open the disk image and drag `Butler.app` into `Applications`.
 3. Open Butler. This release is **not notarized by Apple**. If macOS shows a warning, verify the download and its source before proceeding.
 4. [Run AI on your Mac](#run-ai-on-your-mac) (recommended), or choose an online provider like OpenAI or Anthropic in Setup. Butler stores provider keys in macOS Keychain.
@@ -319,7 +319,7 @@ BUTLER_BROWSER_TEST=1 npm test
 - `macos/ButlerHUD/` - SwiftUI menu bar app, dark glass Setup and Diagnostics, Keychain storage, voice HUD, GPU overlay
 - `macos/ButlerAX/` - Native Swift macOS Accessibility helper (`@e1` refs, menus, native mouse, shortcuts)
 - `windows/butler-uia.ps1` - Windows UI Automation and `SendInput` backend
-- `docs/index.html` - Static landing page. Open directly or preview with `python3 -m http.server 8417 --bind 127.0.0.1 --directory docs`. The three demo videos are simulations and never connect to the daemon.
+- `docs/index.html` - Static landing page. Live at [butler.ironvale.llc](https://butler.ironvale.llc); deploy with `cf deploy .` from `docs/`. Open directly or preview with `python3 -m http.server 8417 --bind 127.0.0.1 --directory docs`. The three demo videos are simulations and never connect to the daemon.
 - `docs/adr/` - Architecture decision records
 
 ## Current limits
