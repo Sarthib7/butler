@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#05070a">
+  <meta name="description" content="Butler is an open-source alternative to OpenAI Skydive for Mac. Talk to your apps, hear replies, and choose AI that runs on your own Mac.">
+  <title>Butler — Talk to your Mac. Run AI locally.</title>
+  <link rel="icon" href="assets/butler-mark.svg">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="demo.js"></script>
+  <script defer src="flow.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="mark" viewBox="59 95 138 66">
+      <path d="M68 97 108 117Q112 119 112 123V133Q112 137 108 139L68 159Q60 159 60 151V105Q60 97 68 97ZM188 97 148 117Q144 119 144 123V133Q144 137 148 139L188 159Q196 159 196 151V105Q196 97 188 97Z" fill="currentColor"/>
+      <rect x="120" y="116" width="16" height="24" rx="5.5" fill="var(--cyan)"/>
+    </symbol>
+    <symbol id="external" viewBox="0 0 16 16"><path d="M3 13 13 3M4 3h9v9"/></symbol>
+    <symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" d="M17.1 1c.1 1.4-.5 2.8-1.4 3.8-1 1.1-2.3 1.8-3.7 1.7-.1-1.4.5-2.7 1.4-3.7A5.9 5.9 0 0 1 17.1 1ZM21 8.6c-2.8 1.8-3.1 6.1.6 7.9-.5 1.5-1.2 2.9-2.2 4.3-1.2 1.7-2.2 2.5-3.7 2-1.3-.5-2.8-1.2-4.9-.3-2 .9-3 .6-4.5-1.3C2.4 16.1 2.1 10.1 5.7 7.6c1.9-1.4 3.7-1.2 5.6-.4 1.2.5 1.5.3 3.2-.3 2.3-.9 4.9-.5 6.5 1.7Z"/></symbol>
+  </svg>
+  <header>
+    <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>Butler</a>
+    <nav aria-label="Main">
+      <a href="#examples">Examples</a>
+      <a href="#how">How it works</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="github" href="https://github.com/Sarthib7/butler">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.3c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.8-1.3-1.8-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.4 3.2 1.1a11.4 11.4 0 0 1 5.8 0c2.2-1.5 3.2-1.1 3.2-1.1.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.5.4.8 1.1.8 2.1v3.5c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      GitHub <svg class="line" aria-hidden="true"><use href="#external"/></svg>
+    </a>
+  </header>
+  <main id="top">
+    <section class="hero" aria-labelledby="headline">
+      <canvas class="tide" aria-hidden="true"></canvas>
+      <a class="release" href="#privacy">
+        <span class="dot"></span> Open-source alternative to OpenAI Skydive
+        <svg class="line" aria-hidden="true" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg>
+      </a>
+      <h1 id="headline">Talk to <em>your Mac.</em></h1>
+      <p class="intro">Press Fn + Command and ask Butler to find a file or draft a reply. It works in your apps and can talk back.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg">
+          <svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac
+        </a>
+        <a class="button" href="#examples" data-demo>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.2Q5 2.6 6.5 3.4L16 9Q17.6 10 16 11L6.5 16.6Q5 17.4 5 15.8Z" fill="currentColor"/></svg>Watch demos
+        </a>
+      </div>
+      <small><a href="#privacy">Runs with local AI</a> <span>·</span> macOS 14+ <span>·</span> Apple silicon</small>
+      <audio preload="none" src="assets/train.mp3"></audio>
+      <button class="preview" type="button" aria-label="Play voice demo, 9 seconds" aria-describedby="transcript">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="20" fill="var(--cyan)"/>
+          <path class="play" d="M16 12 28 20 16 28Z" fill="var(--night)"/>
+          <path class="stop" d="M13 13H27V27H13Z" fill="var(--night)"/>
+        </svg>
+        <span class="dialogue"><span id="speaker">Play voice demo · 0:09</span><span id="line">What time is my train to York?</span></span>
+        <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="pointer" aria-hidden="true">Butler</span>
+      </button>
+      <a class="down" href="#examples" aria-label="Scroll to examples"><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg></a>
+      <button class="motion" type="button" hidden aria-label="Pause background animation" title="Pause background animation">
+        <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor">
+          <path class="pause" d="M5 4h3v12H5zm7 0h3v12h-3z"/>
+          <path class="resume" d="M5 3 16 10 5 17Z"/>
+        </svg>
+      </button>
+    </section>
+    <section id="examples" class="section" aria-labelledby="examples-title">
+      <h2 id="examples-title">What can I ask Butler?</h2>
+      <p>Choose a simulation. Nothing runs on your Mac.</p>
+      <div class="showcase">
+        <div class="choices" role="group" aria-label="Choose a demo">
+          <a href="assets/groceries.mp4" aria-current="true" data-result="Butler puts ingredients and quantities in Notes, ready for the grocery store.">
+            <svg aria-hidden="true" viewBox="0 0 40 40">
+              <rect x="1" y="1" width="38" height="38" rx="9" fill="#fff"/>
+              <path fill="#ffce44" d="M1 11V10Q1 1 10 1H30Q39 1 39 10V11Z"/>
+              <path stroke="#b9c2cb" stroke-width="1.5" d="M7 17H33M7 23H33M7 29H27"/>
+            </svg>
+            <span><strong>Shopping list</strong><span>“We’re making tacos for four. Make a shopping list.”</span></span>
+          </a>
+          <a href="assets/ticket.mp4" data-result="Butler finds the right PDF in Finder and opens it so you can check your seat.">
+            <svg aria-hidden="true" viewBox="0 0 40 40">
+              <path fill="#288dda" d="M1 10Q1 6 5 6H14L19 10H35Q39 10 39 14V30Q39 34 35 34H5Q1 34 1 30Z"/>
+              <rect x="3" y="12" width="34" height="16" rx="3" fill="#d1ebfc"/>
+              <rect x="1" y="14" width="38" height="21" rx="4" fill="#72cdff"/>
+            </svg>
+            <span><strong>Train ticket</strong><span>“Find my ticket to York in Downloads.”</span></span>
+          </a>
+          <a href="assets/reply.mp4" data-result="Butler asks before typing the reply in Mail. You review the draft and decide whether to send it.">
+            <svg aria-hidden="true" viewBox="0 0 40 40">
+              <rect x="1" y="1" width="38" height="38" rx="9" fill="#318eff"/>
+              <rect x="6" y="10" width="28" height="20" rx="3" fill="white"/>
+              <path fill="none" stroke="#318eff" stroke-width="1.6" d="M5 11L20 23 35 11M6 29L16 20M34 29L24 20"/>
+            </svg>
+            <span><strong>Email draft</strong><span>“Reply to Maya that 7 works. Don’t send it.”</span></span>
+          </a>
+        </div>
+        <figure>
+          <p id="request">“We’re making tacos for four. Make a shopping list.”</p>
+          <video width="1152" height="720" controls playsinline muted preload="none" poster="assets/groceries.webp" src="assets/groceries.mp4" aria-label="Shopping list demo" aria-describedby="request result"></video>
+          <figcaption id="result" aria-live="polite">Butler puts ingredients and quantities in Notes, ready for the grocery store.</figcaption>
+          <a id="fallback" hidden href="assets/groceries.gif">Video unavailable. View the animated example instead.</a>
+        </figure>
+      </div>
+    </section>
+    <section id="how" class="section">
+      <h2>How it works</h2>
+      <ol>
+        <li><kbd>fn + ⌘</kbd><h3>Ask out loud</h3><p>Press Fn + Command and say “Open Notes.” In a quiet room? Click the bow tie in the menu bar and choose “Type a task.”</p></li>
+        <li><img src="assets/pointer.svg" alt="" width="28" height="32"><h3>Hear the answer</h3><p>Watch Butler click and type. Turn on “Speak replies aloud” in the menu bar to hear the answer and ask a follow-up.</p></li>
+        <li><kbd>esc</kbd><h3>Stay in control</h3><p>Butler pauses for higher-risk actions by default. Read what it plans to do, approve or decline, or press Esc to stop.</p></li>
+      </ol>
+    </section>
+    <section id="privacy" class="section">
+      <div>
+        <h2>Keep the AI <em>on your Mac.</em></h2>
+        <p>We recommend local AI. When you ask about your train ticket, your Mac can read the details without sending them to an online AI provider.</p>
+        <details>
+          <summary>Set up local AI</summary>
+          <p>Start a downloaded model that supports actions (often called “tool use”). Turn on its local server and leave it running.</p>
+          <p>In Butler v0.1.7, choose Custom in Setup. Replace the endpoint with the local address below and enter the model name shown in your app.</p>
+          <dl>
+            <dt>Ollama</dt><dd>http://localhost:11434/v1</dd>
+            <dt>LM Studio</dt><dd>http://localhost:1234/v1</dd>
+            <dt>Lemonade</dt><dd>http://localhost:13305/v1</dd>
+          </dl>
+          <p>Check that your model runs locally, not through a cloud service. Choose Save &amp; Start Butler, then try “Open Notes.”</p>
+        </details>
+      </div>
+      <div>
+        <h3>You choose where the AI runs</h3>
+        <p>Use a downloaded model with Ollama, LM Studio, or Lemonade. No cloud AI account required. If you choose an online model, it receives your request and relevant app or file contents.</p>
+        <h3>You manage your task history</h3>
+        <p>Butler keeps a local record of task actions until you delete it. That record can include private text and filenames. Local AI doesn’t mean zero retention.</p>
+        <h3>Other services can still connect</h3>
+        <p>Apple may process speech online if on-device recognition isn’t available. Type instead to avoid that. Websites, synced apps, and connected services still use their own data policies.</p>
+      </div>
+    </section>
+    <section id="faq" class="section">
+      <h2>FAQ</h2>
+      <div>
+        <details><summary>How is Butler different from OpenAI Skydive?</summary><p>Both let you ask your computer to do things in everyday language. Butler is an independent, open-source Mac app. You can inspect the code and run the AI on your own machine instead of using ChatGPT.</p></details>
+        <details><summary>What do I need to get started?</summary><p>A Mac with Apple silicon running macOS 14 or later and a local or online AI model. Open the disk image, drag Butler into Applications, then follow Setup to choose a model and grant permissions. This release is not Apple-notarized. Check the <a href="https://github.com/Sarthib7/butler#download-for-macos">installation guide and checksum</a> before opening it.</p></details>
+        <details><summary>Can I use Butler without a microphone?</summary><p>Yes. Open Butler’s bow tie icon in the menu bar and choose “Type a task.” Type the same request you would say out loud.</p></details>
+        <details><summary>Is Butler free?</summary><p>Yes. Butler is open source under the Apache 2.0 license. You can run a local model with Ollama or LM Studio, or connect a hosted provider like OpenAI or Anthropic. Hosted models may charge for usage.</p></details>
+        <details><summary>Where can I find my task history?</summary><p>In Finder, press Shift + Command + G and paste <code>~/Library/Application Support/Butler/workspace/.butler/transcripts/</code>. Quit Butler before removing records. Deleting them removes your local replay history, not data already sent to other services. Version 0.1.7 can also store recognized speech in diagnostic logs under <code>~/Library/Logs/Butler/</code>.</p></details>
+        <details><summary>Does the voice demo listen to me?</summary><p>No. The button plays a recorded example with two synthetic voices. It never uses your microphone. The Mac app uses a system voice, which may sound different.</p><p id="transcript">You: “What time is my train to York?”<br>Butler: “Your train leaves at nine fifteen.”<br>You: “And where am I sitting?”<br>Butler: “Coach B, seat eighteen A.”</p></details>
+        <details><summary>When does Butler ask for permission?</summary><p>Routine actions like opening an app can run immediately. Butler asks before higher-risk actions by default. The highest-risk actions require a code specific to that action. Butler can make mistakes. Check the target and remember that stopping won’t undo completed actions. Read the <a href="https://github.com/Sarthib7/butler#safety-model">safety model</a> for details.</p></details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>Butler</a>
+    <a href="https://github.com/Sarthib7/butler/releases">Releases</a>
+    <a href="https://github.com/Sarthib7/butler/issues">Support</a>
+    <a href="https://github.com/Sarthib7/butler#readme">Docs</a>
+  </footer>
+</body>
+</html>
