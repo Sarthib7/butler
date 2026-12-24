@@ -4,9 +4,11 @@
 
 # Butler
 
-**A local macOS menu bar app and approval-gated control plane for computer-use agents.**
+**Talk to your Mac. Butler can talk back.**
 
-Speak or type a task. Butler operates your macOS apps, browser, workspace files, shell, and local MCP tools through one deterministic safety kernel.
+Butler is a free, open-source alternative to [OpenAI Skydive](https://openai.com/index/meet-skydive/). Press **Fn + Command**, ask for what you need, and watch Butler work in apps like Notes, Finder, and Mail.
+
+**We recommend running the AI on your own Mac.** That way, an online AI service doesn’t need to see your train ticket to tell you when to leave.
 
 [![Release v0.1.7](https://img.shields.io/badge/release-v0.1.7-38bdf8?style=flat-square)](https://github.com/Sarthib7/butler/releases/tag/v0.1.7)
 [![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-a78bfa?style=flat-square)](#download-for-macos)
@@ -14,38 +16,68 @@ Speak or type a task. Butler operates your macOS apps, browser, workspace files,
 [![Zero Runtime Deps](https://img.shields.io/badge/runtime%20deps-0-60a5fa?style=flat-square)](#architecture)
 [![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-94a3b8?style=flat-square)](LICENSE)
 
-[Download](#download-for-macos) · [Screenshots](#screenshots) · [Demos](#demos) · [Architecture](#architecture) · [Safety Model](#safety-model) · [Brand](BRAND.md) · [CLI & API](#cli-and-http-control-plane)
+[Website](https://butler.ironvale.llc) · [Download for Mac](#download-for-macos) · [Run AI locally](#run-ai-on-your-mac) · [Everyday examples](#demos) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Safety Model](#safety-model) · [Brand](BRAND.md) · [CLI & API](#cli-and-http-control-plane)
 
 </div>
 
----
+## Demos
+
+### “What time is my train to York?”
+
+[Listen to the nine-second conversation](docs/assets/train.mp3) · Synthetic voices for illustration. Butler uses your Mac’s system voice.
+
+> **You:** What time is my train to York?<br>
+> **Butler:** Your train leaves at nine fifteen.<br>
+> **You:** And where am I sitting?<br>
+> **Butler:** Coach B, seat eighteen A.
+
+To try this with your own ticket, open it first. Click Butler’s bow tie in the menu bar and turn on **Speak replies aloud**. Press **Fn + Command** to ask a question. Wait for Butler to finish speaking, then ask a follow-up. Press **Esc** to stop listening.
+
+These **simulations** use sample data and skip some steps, including some approval prompts. Results depend on your model, apps, and permissions.
+
+### “We’re making tacos for four. Make a shopping list.”
+
+Dinner is in an hour and you’re heading out the door. Butler makes a checklist in Notes with quantities for four people, so you can check off each item as you shop.
 
 <p align="center">
-  <img src="docs/assets/butler-demo.gif" alt="Animated walkthrough of Butler on macOS: voice trigger, dual-ring cursor reticle clicking @e4 Releases, T3 digest-bound approval, and verified transcript completion" width="840" />
+  <img src="docs/assets/groceries.gif" alt="Simulation: Butler adds tortillas, black beans, avocados, salsa and limes to a shopping list in Notes." width="800" />
 </p>
-<p align="center"><sub>Voice trigger (<code>Fn</code>) -> kernel-gated <code>@e4</code> click with 120Hz cursor reticle -> T3 digest-bound approval -> hash-chained transcript verification.</sub></p>
+
+### “Find my ticket to York in Downloads.”
+
+You remember the destination, but not the filename. Butler looks through Downloads in Finder and opens the ticket so you can check your departure time and seat.
+
+<p align="center">
+  <img src="docs/assets/ticket.gif" alt="Simulation: Butler selects the York train ticket among several PDFs and opens a preview showing the 9:15 train, coach B, seat 18A." width="800" />
+</p>
+
+**Try it:** Replace “ticket to York” with a file you know is there, like “the menu for Saturday’s dinner.”
+
+### “Reply to Maya that 7 works. Don’t send it.”
+
+With Maya’s invitation open in Mail, ask Butler to write a reply. In this example you approve the words Butler will type. The message stays in Drafts for you to review and send yourself.
+
+<p align="center">
+  <img src="docs/assets/reply.gif" alt="Simulation: Butler asks permission to type ‘Seven works for me. See you then!’ into a Mail reply and leaves it unsent." width="800" />
+</p>
+
+**Want to start smaller?** After setup, press **Fn + Command** (or **Fn + Control**) and say **“Open Notes.”** Prefer to type? Click the bow tie in your menu bar and choose **Type a task…**
 
 ## Download for macOS
 
-`Butler.app` is self-contained. It bundles its own Node.js 24 runtime and the native `butler-ax` Swift Accessibility helper, so you do not need to install Node or Homebrew dependencies.
+You’ll need a Mac with Apple silicon running macOS 14 or later. There’s no need to install developer tools. For multi-step requests, connect a local AI model or an online provider. Online providers may charge for usage.
 
 | Artifact | Platform | Size | Checksum |
 |---|---|---:|---|
 | [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/SHA256SUMS.txt) |
 
-### Install in 60 seconds
+### Set up Butler
 
-1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/latest) from GitHub Releases.
+1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) from GitHub Releases. Newer builds appear on the [releases page](https://github.com/Sarthib7/butler/releases).
 2. Open the disk image and drag `Butler.app` into `Applications`.
-3. Launch Butler. If macOS warns on first open (not yet Apple-notarized), right-click `Butler.app` and select Open, or run: 
-```bash
-xattr -dr com.apple.quarantine /Applications/Butler.app
-```
-
-4. Complete the Setup window:
-   - Pick OpenAI, Anthropic, or Custom (DeepSeek, OpenRouter, Ollama, LM Studio, Lemonade, or any OpenAI-compatible `/v1` endpoint).
-   - Paste your API key if the endpoint needs one. Butler stores keys in macOS Keychain and never writes raw keys to config files or logs.
-   - Grant Accessibility, Microphone, and Speech Recognition permissions when prompted.
+3. Open Butler. This release is **not notarized by Apple**. If macOS shows a warning, verify the download and its source before proceeding.
+4. [Run AI on your Mac](#run-ai-on-your-mac) (recommended), or choose an online provider like OpenAI or Anthropic in Setup. Butler stores provider keys in macOS Keychain.
+5. Allow Accessibility so Butler can interact with apps. For voice commands, allow Microphone and Speech Recognition when prompted.
 
 Verify your download checksum (optional):
 
@@ -53,6 +85,32 @@ Verify your download checksum (optional):
 shasum -a 256 Butler-0.1.7-macos.dmg
 # Expected: 2c66a3c099c7abe6c576cbb016121015407631cde7511a581fe1fc2072b3ce06
 ```
+
+## Run AI on your Mac
+
+Local AI means your Mac processes requests instead of sending them to an online AI service. You choose the model and where it runs. A fully local model doesn’t need a cloud AI account.
+
+1. Install **one** of the apps below. Download a model that supports tool use (the ability to take actions) and fits your Mac’s memory. Choose a downloaded model, not a cloud option.
+2. Start its local server. Leave it running while using Butler.
+3. In **Butler v0.1.7**, choose **Custom** in Setup. Replace the existing **Endpoint URL** with the matching local address below. Enter the exact **Model ID** shown by your app. Leave the key empty if your local server doesn’t require one.
+4. Choose **Save & Start Butler**. Try “Open Notes,” then “Make a shopping list for tacos.” Review any approval prompts before continuing.
+
+| App | Default local address |
+|---|---|
+| [Ollama](https://ollama.com/) | `http://localhost:11434/v1` |
+| [LM Studio](https://lmstudio.ai/) | `http://localhost:1234/v1` |
+| [Lemonade](https://lemonade-server.ai/) | `http://localhost:13305/v1` |
+
+**Building from this source?** Setup offers the three providers by name. Choose yours, click **Refresh models**, and select your downloaded model. You can also start speaking from the menu bar with **Talk to Butler**. These changes aren’t in the v0.1.7 download.
+
+### Privacy and task history
+
+- **Your AI:** A local address alone doesn’t guarantee local processing. Check that the server runs your model on this Mac and doesn’t forward requests. If you choose an online provider, it receives instructions and relevant results, which may include private content. Its retention policy applies.
+- **Your voice:** Apple Speech uses on-device recognition when available. Otherwise it may use Apple’s servers. In the source build, turn on **Only recognize speech on this Mac** under Setup → Voice to block that fallback for future listening sessions. If local recognition is unavailable, type instead. In v0.1.7, use **Type a task…** to avoid speech processing.
+- **Your history:** Butler saves task records locally until you remove them. They can include filenames, text, and action details. In Finder, press **Shift + Command + G** and paste `~/Library/Application Support/Butler/workspace/.butler/transcripts/`. Quit Butler before removing records. Deleting a record also removes your ability to replay it.
+- **Other copies:** Diagnostic logs live in `~/Library/Logs/Butler/`. Version 0.1.7 can log recognized speech there. This source build no longer writes partial or final speech text to the recognition log. Existing logs are unchanged. Websites, synced apps, backups, and connected services may keep their own copies.
+
+**Stay in control:** Butler can make mistakes. It asks before higher-risk actions by default, and its highest-risk actions require typed confirmation. Check the action and destination. Press **Esc** to stop a task, not to undo work it already completed.
 
 ## Screenshots
 
@@ -73,34 +131,30 @@ shasum -a 256 Butler-0.1.7-macos.dmg
   </tr>
 </table>
 
-## Demos
+## Under the hood
 
-### Demo 1: Zero-model instant voice commands
+<details>
+<summary>Developer examples: instant commands, browser actions, and approvals</summary>
 
-Tap `Fn` anywhere on macOS and speak a direct command:
+### Instant voice commands
 
 ```text
-You (voice):    "Open Brave"
-Butler HUD:     instant match -> kernel allow (T1) -> desktop.open_app("Brave")
-Telemetry:      0 provider calls · 0 tokens · immediate execution
+You:         "Open Notes"
+Butler:      desktop.open_app("Notes") → kernel check (T1) → open Notes
+Model calls: 0
 ```
 
 Supported instant commands include `open <app>`, `close window`, `new tab`, `new window`, `next tab`, `previous tab`, `scroll up/down/left/right`, and `press enter/escape/tab`. Every instant command still passes through the kernel approval gate.
 
-### Demo 2: Multi-step desktop and browser task
+### Browser task
 
-Tap `Fn` or press `⌘K` from the menu bar (`Type a task…`):
+Ask Butler to open a webpage and summarize it. `browser.navigate` loads the URL, then `browser.snapshot` reads the page and returns short-lived element references. Butler treats the page as untrusted input and shows its answer in the HUD. Spoken replies are optional.
 
-```text
-You:            "Open example.com in Butler's browser and summarize the page"
-Step 1 (T2):    browser.navigate("https://example.com")  -> kernel gate (auto or approve)
-Step 2 (T0):    browser.snapshot()                       -> returns @ref elements (untrusted taint)
-Step 3:         Butler speaks the summary aloud (barge-in stops speech as soon as you talk)
-```
+<p align="center">
+  <img src="docs/assets/butler-demo.gif" alt="Earlier illustrated walkthrough of a browser action, a typed approval, and transcript verification." width="800" />
+</p>
 
-While Butler runs, a GPU-animated screen-edge aura and 120Hz cursor reticle track each action. Press `Esc`, tap `Fn`, or click `Take over` at any point to stop the task immediately.
-
-### Demo 3: T3 digest-bound approval and offline replay
+### T3 digest-bound approval and offline replay
 
 Destructive shell commands, credential paths, and money-moving clicks (`Pay now`, `Delete`, `rm`) always pause at T3:
 
@@ -119,11 +173,13 @@ $ node dist/cli.js replay .butler/transcripts/<task-id>.jsonl
 
 If any line was edited, dropped, or reordered, replay fails closed.
 
+</details>
+
 ## Architecture
 
 ```mermaid
 flowchart LR
-  Input["Voice (Fn) · Menu Bar (⌘K) · CLI · HTTP API"] --> Router{"Instant Matcher\n(0 tokens)"}
+  Input["Voice (Fn + Command) · Menu Bar (⌘K) · CLI · HTTP API"] --> Router{"Instant Matcher\n(0 tokens)"}
   Router -- "Direct command" --> Kernel
   Router -- "Complex task" --> LLM["Model Provider\n(OpenAI · Anthropic · Custom)"]
   LLM --> Kernel["Pure Approval Kernel\nstep(state, event)"]
@@ -138,7 +194,7 @@ flowchart LR
 
 - Zero-model instant commands skip the LLM provider for common app, tab, window, scroll, and key actions while keeping kernel enforcement.
 - `butler-ax` caps macOS Accessibility traversal (`desktop.ui_tree`) at a 300ms deadline with per-call messaging timeouts so slow windows cannot stall a task.
-- HUD edge aura, reticle pulse, and rotation run on Core Animation, cursor tracking runs at 120Hz, and pointer warps use 120ms ease-in-out motion.
+- The HUD edge glow and pointer use Core Animation. The cursor label shows the current action and changes color for approvals.
 - Local stdio MCP servers have tool descriptions capped and only top-matching tools are advertised to the model per task.
 - Every task records exact token usage and per-step provider and tool durations.
 
@@ -263,6 +319,7 @@ BUTLER_BROWSER_TEST=1 npm test
 - `macos/ButlerHUD/` - SwiftUI menu bar app, dark glass Setup and Diagnostics, Keychain storage, voice HUD, GPU overlay
 - `macos/ButlerAX/` - Native Swift macOS Accessibility helper (`@e1` refs, menus, native mouse, shortcuts)
 - `windows/butler-uia.ps1` - Windows UI Automation and `SendInput` backend
+- `docs/index.html` - Static landing page. Live at [butler.ironvale.llc](https://butler.ironvale.llc); deploy with `cf deploy .` from `docs/`. Open directly or preview with `python3 -m http.server 8417 --bind 127.0.0.1 --directory docs`. The three demo videos are simulations and never connect to the daemon.
 - `docs/adr/` - Architecture decision records
 
 ## Current limits

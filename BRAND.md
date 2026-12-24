@@ -39,7 +39,7 @@ All surfaces use dark obsidian glass (`ButlerGlass`). Color signals system state
 
 - **Window chrome**: Transparent titlebar (`.fullSizeContentView`), dark aqua appearance, subtle `1px` top-lit hairline borders (`white` at 24% fading to 3-5%).
 - **Corner radii**: macOS squircle ratio (`~22.5%` of width) for icon tiles and badges; `12pt` for recessed panels; `9pt` for input fields; full capsules for status pills.
-- **HUD overlays**: Non-activating floating panels (`NSPanel`) with Core Animation screen-edge aura and 120Hz cursor reticle tracking.
+- **HUD overlays**: Non-activating floating panels (`NSPanel`) with Core Animation screen-edge aura and a faceted cyan pointer with a monospaced action label. Amber means approval, rose means typed confirmation.
 
 ## 4. Typography
 
