@@ -2,6 +2,34 @@ import Foundation
 import Observation
 import Security
 
+/// How long the HUD keeps its own log file on disk. "Keep forever" is the
+/// non-destructive default: nothing is ever deleted unless the user explicitly
+/// picks a finite window.
+enum LogRetention: String, CaseIterable, Identifiable, Hashable {
+  case forever
+  case oneDay
+  case sevenDays
+  case thirtyDays
+
+  var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .forever: "Keep forever"
+    case .oneDay: "1 day"
+    case .sevenDays: "7 days"
+    case .thirtyDays: "30 days"
+    }
+  }
+  var days: Int? {
+    switch self {
+    case .forever: nil
+    case .oneDay: 1
+    case .sevenDays: 7
+    case .thirtyDays: 30
+    }
+  }
+}
+
 enum ButlerProvider: String, CaseIterable, Identifiable {
   case unselected
   case openai
@@ -151,6 +179,12 @@ final class AppSettings {
   var speakReplies: Bool {
     didSet { defaults.set(speakReplies, forKey: "speakReplies") }
   }
+  var logRetention: LogRetention {
+    didSet {
+      defaults.set(logRetention.rawValue, forKey: "logRetention")
+      AppLogger.setRetention(days: logRetention.days)
+    }
+  }
   var setupProvider: ButlerProvider { provider }
   var effectiveModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
   var effectiveBaseURL: String { baseURL(for: provider) }
@@ -170,7 +204,10 @@ final class AppSettings {
     lemonadeBaseURL = defaults.string(forKey: "lemonadeBaseURL") ?? ButlerProvider.lemonade.defaultBaseURL
     onDeviceSpeechOnly = defaults.bool(forKey: "onDeviceSpeechOnly")
     speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? false
+    logRetention = defaults.string(forKey: "logRetention").flatMap(LogRetention.init(rawValue:)) ?? .forever
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
+    // Apply the saved window once at launch (Keep forever is a no-op).
+    AppLogger.setRetention(days: logRetention.days)
   }
 
   func baseURL(for provider: ButlerProvider) -> String {
