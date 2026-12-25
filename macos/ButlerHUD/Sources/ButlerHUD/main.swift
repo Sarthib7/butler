@@ -44,14 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       guard let self, self.requireEngine() else { return }
       self.state.toggleConversation()
     }
-    fnMonitor.onLockToggled = { [weak self] in
-      guard let self, self.requireEngine() else { return }
-      if self.state.locked {
-        self.state.endConversation()
-      } else {
-        self.state.lockIn()
-      }
-    }
     fnMonitor.onEscapePressed = { [weak self] in
       self?.state.takeOver()
     }
@@ -195,12 +187,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuWillOpen(_ menu: NSMenu) {
     // Setup can also change the voice preference.
     speakMenuItem?.state = settings.speakReplies ? .on : .off
-    talkMenuItem?.isHidden = !state.canStartConversation
+    refreshTalkMenuItem()
   }
 
   @objc private func talkToButler() {
-    guard state.canStartConversation, requireEngine() else { return }
+    guard requireEngine() else { return }
     state.toggleConversation()
+    refreshTalkMenuItem()
+  }
+
+  private func refreshTalkMenuItem() {
+    let active = state.inConversation
+    talkMenuItem?.title = active ? "Stop listening" : "Talk to Butler"
+    talkMenuItem?.image = NSImage(systemSymbolName: active ? "stop.fill" : "mic", accessibilityDescription: nil)
   }
 
   @objc private func promptTextTask() {

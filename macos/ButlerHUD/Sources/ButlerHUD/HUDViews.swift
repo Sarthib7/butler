@@ -201,12 +201,12 @@ struct HUDPillView: View {
                 .help(state.currentActionLabel)
             }
             Spacer(minLength: 0)
-            if state.locked {
-              Image(systemName: "lock.fill")
+            if state.inConversation {
+              Image(systemName: "mic.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ButlerGlass.cyan)
-                .help("Hands-free locked — press Esc to release")
-                .accessibilityLabel("Hands-free locked")
+                .help("Keeps listening — press Esc or Fn + Command again to stop")
+                .accessibilityLabel("Conversation keeps listening")
             }
             takeOverButton
           }
@@ -233,11 +233,11 @@ struct HUDPillView: View {
               Text("Review action")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
-              if state.locked {
-                Image(systemName: "lock.fill")
+              if state.inConversation {
+                Image(systemName: "mic.fill")
                   .font(.system(size: 10, weight: .semibold))
                   .foregroundStyle(ButlerGlass.cyan)
-                  .accessibilityLabel("Hands-free locked")
+                  .accessibilityLabel("Conversation keeps listening")
               }
               Spacer()
               takeOverButton

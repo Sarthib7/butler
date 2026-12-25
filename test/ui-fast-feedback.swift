@@ -198,15 +198,15 @@ struct UIFastFeedbackChecks {
     precondition(!shown.contains("ui-fast-secret-token-98765"), "showError must scrub secrets")
     precondition(shown.count <= ButlerErrorText.maxCharacters + 1, "showError must bound the pill text")
 
-    // Talk/lock/stop stay synchronous (no network involved).
+    // Talk/stop stay synchronous (no network involved).
     let sync = makeState()
     var syncGlows: [EdgeGlowMode] = []
     sync.onEdgeGlowChanged = { syncGlows.append($0) }
-    sync.lockIn()
-    precondition(sync.phase == .listening && sync.locked && syncGlows.last == .listening,
-                 "Lock-in must show listening synchronously")
+    sync.toggleConversation()
+    precondition(sync.phase == .listening && sync.inConversation && syncGlows.last == .listening,
+                 "Starting a conversation must show listening synchronously")
     sync.takeOver()
-    precondition(sync.phase == .idle && !sync.locked && syncGlows.last == .off,
+    precondition(sync.phase == .idle && !sync.inConversation && syncGlows.last == .off,
                  "Esc must stop to idle synchronously")
 
     // ---- Approve reflects in the pill BEFORE the network round trip ----

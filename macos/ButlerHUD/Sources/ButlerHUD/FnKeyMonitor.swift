@@ -9,14 +9,9 @@ final class FnKeyMonitor {
   private var localKeyMonitor: Any?
 
   private var comboArmed = false
-  private var comboDirty = false
-  private var lastCleanReleaseAt: CFAbsoluteTime = 0
-  private let doubleTapWindow: CFAbsoluteTime = 0.35
 
   var onToggle: (@MainActor () -> Void)?
   var onEscapePressed: (@MainActor () -> Void)?
-  var onLockToggled: (@MainActor () -> Void)?
-  var now: @MainActor () -> CFAbsoluteTime = { CFAbsoluteTimeGetCurrent() }
 
   func start() {
     globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
@@ -52,9 +47,6 @@ final class FnKeyMonitor {
   }
 
   private func handleKeyDown(keyCode: UInt16) {
-    if comboArmed {
-      comboDirty = true
-    }
     if keyCode == 53 {
       onEscapePressed?()
     }
@@ -63,34 +55,17 @@ final class FnKeyMonitor {
   func handleFlags(_ flags: NSEvent.ModifierFlags) {
     let fnDown = flags.contains(.function)
     let cmdOrCtrlDown = flags.contains(.command) || flags.contains(.control)
+    guard fnDown && cmdOrCtrlDown else {
+      comboArmed = false
+      return
+    }
+    // One toggle per press: act on the press transition only, so holding the
+    // combo (auto-repeated flags events) never re-toggles.
+    guard !comboArmed else { return }
+    comboArmed = true
     let extraModifiers = !flags.intersection([.option, .shift]).isEmpty
-
-    if fnDown && cmdOrCtrlDown && !extraModifiers {
-      if !comboArmed {
-        comboArmed = true
-        comboDirty = false
-      }
-    } else if comboArmed {
-      if extraModifiers {
-        comboDirty = true
-      }
-      if !fnDown && !cmdOrCtrlDown {
-        let shouldFire = !comboDirty
-        comboArmed = false
-        comboDirty = false
-        if shouldFire {
-          let releaseTime = now()
-          if lastCleanReleaseAt > 0 && releaseTime - lastCleanReleaseAt <= doubleTapWindow {
-            lastCleanReleaseAt = 0
-            onLockToggled?()
-          } else {
-            lastCleanReleaseAt = releaseTime
-            onToggle?()
-          }
-        } else {
-          lastCleanReleaseAt = 0
-        }
-      }
+    if !extraModifiers {
+      onToggle?()
     }
   }
 }
