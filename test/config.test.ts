@@ -6,43 +6,97 @@ import path from "node:path";
 import { defaultConfig, loadConfig } from "../src/config.js";
 import { providerConfigFromEnv } from "../src/providers/index.js";
 
-test("default provider is DeepSeek with DEEPSEEK_API_KEY", () => {
-  const oldBase = process.env.BUTLER_PROVIDER_BASE_URL;
-  const oldKeyEnv = process.env.BUTLER_PROVIDER_API_KEY_ENV;
-  const oldType = process.env.BUTLER_PROVIDER_TYPE;
-  const oldProvider = process.env.BUTLER_PROVIDER;
-  try {
-    delete process.env.BUTLER_PROVIDER_BASE_URL;
-    delete process.env.BUTLER_PROVIDER_API_KEY_ENV;
-    delete process.env.BUTLER_PROVIDER_TYPE;
-    delete process.env.BUTLER_PROVIDER;
-    const provider = providerConfigFromEnv();
-    assert.equal(provider.baseUrl, "https://api.deepseek.com");
-    assert.equal(provider.model, "deepseek-flash");
-    assert.equal(provider.apiKeyEnv, "DEEPSEEK_API_KEY");
-  } finally {
-    if (oldBase === undefined) delete process.env.BUTLER_PROVIDER_BASE_URL; else process.env.BUTLER_PROVIDER_BASE_URL = oldBase;
-    if (oldKeyEnv === undefined) delete process.env.BUTLER_PROVIDER_API_KEY_ENV; else process.env.BUTLER_PROVIDER_API_KEY_ENV = oldKeyEnv;
-    if (oldType === undefined) delete process.env.BUTLER_PROVIDER_TYPE; else process.env.BUTLER_PROVIDER_TYPE = oldType;
-    if (oldProvider === undefined) delete process.env.BUTLER_PROVIDER; else process.env.BUTLER_PROVIDER = oldProvider;
+const PROVIDER_ENV_KEYS = ["BUTLER_PROVIDER", "BUTLER_PROVIDER_TYPE", "BUTLER_PROVIDER_BASE_URL", "BUTLER_MODEL", "BUTLER_PROVIDER_API_KEY_ENV"] as const;
+
+function withProviderEnv(vars: Partial<Record<(typeof PROVIDER_ENV_KEYS)[number], string>>, run: () => void): void {
+  const previous = new Map<string, string | undefined>();
+  for (const key of PROVIDER_ENV_KEYS) {
+    previous.set(key, process.env[key]);
+    delete process.env[key];
   }
+  for (const [key, value] of Object.entries(vars)) process.env[key] = value;
+  try {
+    run();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("no provider or model is selected by default", () => {
+  withProviderEnv({}, () => {
+    const provider = providerConfigFromEnv();
+    assert.equal(provider.baseUrl, "");
+    assert.equal(provider.model, "");
+    assert.equal(provider.apiKeyEnv, undefined);
+    assert.deepEqual(defaultConfig().provider, { type: "openai-compatible", baseUrl: "", model: "" });
+  });
 });
 
-test("changing provider endpoint does not inherit the DeepSeek key variable", () => {
+test("explicit env provider selection is honored exactly", () => {
+  withProviderEnv({
+    BUTLER_PROVIDER_TYPE: "openai-compatible",
+    BUTLER_PROVIDER_BASE_URL: "http://127.0.0.1:1234/v1",
+    BUTLER_MODEL: "chosen-model",
+    BUTLER_PROVIDER_API_KEY_ENV: "MY_API_KEY",
+  }, () => {
+    assert.deepEqual(providerConfigFromEnv(), {
+      type: "openai-compatible",
+      baseUrl: "http://127.0.0.1:1234/v1",
+      model: "chosen-model",
+      apiKeyEnv: "MY_API_KEY",
+    });
+  });
+});
+
+test("anthropic env selection keeps the canonical /v1 endpoint but never invents a model", () => {
+  withProviderEnv({ BUTLER_PROVIDER_TYPE: "anthropic" }, () => {
+    const provider = providerConfigFromEnv();
+    assert.equal(provider.type, "anthropic");
+    assert.equal(provider.baseUrl, "https://api.anthropic.com/v1");
+    assert.equal(provider.model, "");
+    assert.equal(provider.apiKeyEnv, "ANTHROPIC_API_KEY");
+  });
+  withProviderEnv({ BUTLER_PROVIDER_TYPE: "anthropic", BUTLER_MODEL: "claude-opus-4-5" }, () => {
+    assert.equal(providerConfigFromEnv().model, "claude-opus-4-5");
+  });
+});
+
+test("BUTLER_PROVIDER_BASE_URL alone selects that endpoint with no branded key inference", () => {
+  withProviderEnv({ BUTLER_PROVIDER_BASE_URL: "https://api.deepseek.com", BUTLER_MODEL: "deepseek-chat" }, () => {
+    const provider = providerConfigFromEnv();
+    assert.equal(provider.type, "openai-compatible");
+    assert.equal(provider.baseUrl, "https://api.deepseek.com");
+    assert.equal(provider.model, "deepseek-chat");
+    assert.equal(provider.apiKeyEnv, undefined);
+  });
+});
+
+test("changing provider endpoint does not inherit the previous key variable", () => {
   const root = mkdtempSync(path.join(tmpdir(), "butler-config-"));
   try {
-    const file = path.join(root, "config.json");
-    writeFileSync(file, JSON.stringify({
-      workspace: root,
-      provider: {
-        type: "openai-compatible",
-        baseUrl: "http://127.0.0.1:11434/v1",
-        model: "qwen3:4b",
-      },
-    }));
-    const config = loadConfig(file);
-    assert.equal(config.provider.baseUrl, "http://127.0.0.1:11434/v1");
-    assert.equal(config.provider.apiKeyEnv, undefined);
+    withProviderEnv({
+      BUTLER_PROVIDER_TYPE: "openai-compatible",
+      BUTLER_PROVIDER_BASE_URL: "http://127.0.0.1:8080/v1",
+      BUTLER_MODEL: "local",
+      BUTLER_PROVIDER_API_KEY_ENV: "BUTLER_TEST_PREVIOUS_KEY",
+    }, () => {
+      const file = path.join(root, "config.json");
+      writeFileSync(file, JSON.stringify({
+        workspace: root,
+        provider: {
+          type: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          model: "qwen3:4b",
+        },
+      }));
+      const config = loadConfig(file);
+      assert.equal(config.provider.baseUrl, "http://127.0.0.1:11434/v1");
+      assert.equal(config.provider.model, "qwen3:4b");
+      assert.equal(config.provider.apiKeyEnv, undefined);
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

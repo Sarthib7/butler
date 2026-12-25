@@ -156,7 +156,8 @@ test("BUTLER_PROVIDER=nativ selects the local Nativ preset", (t) => {
   const config = providerConfigFromEnv();
   assert.equal(config.type, "openai-compatible");
   assert.equal(config.baseUrl, "http://127.0.0.1:8080/v1");
-  assert.equal(config.model, "local");
+  // No model is invented: the user must choose one via BUTLER_MODEL or Setup.
+  assert.equal(config.model, "");
   assert.equal(config.apiKeyEnv, undefined);
 });
 
@@ -177,7 +178,7 @@ test("explicit provider env vars override the nativ preset", (t) => {
 test("createProvider from the nativ preset chats locally without an auth header", async (t) => {
   useEnv(t, {
     BUTLER_PROVIDER: "nativ",
-    BUTLER_MODEL: undefined,
+    BUTLER_MODEL: "local", // explicit user choice; nothing is defaulted
     BUTLER_PROVIDER_BASE_URL: undefined,
     BUTLER_PROVIDER_API_KEY_ENV: undefined,
   });
@@ -297,4 +298,39 @@ test("Anthropic provider keeps string-content user and tool_result blocks unchan
   const toolResult = sent.at(-1)?.content as Array<Record<string, unknown>>;
   assert.equal(toolResult[0]?.type, "tool_result");
   assert.equal(toolResult[0]?.content, "file data");
+});
+
+test("createProvider fails fast with no_provider when nothing is configured", () => {
+  assert.throws(
+    () => createProvider({ type: "openai-compatible", baseUrl: "", model: "" }),
+    (error: Error & { code?: string }) => {
+      assert.equal(error.code, "no_provider");
+      assert.match(error.message, /Setup/);
+      return true;
+    },
+  );
+});
+
+test("createProvider fails fast with no_model when the provider has no chosen model", () => {
+  assert.throws(
+    () => createProvider({ type: "openai-compatible", baseUrl: "http://127.0.0.1:8080/v1", model: "" }),
+    (error: Error & { code?: string }) => {
+      assert.equal(error.code, "no_model");
+      assert.match(error.message, /Setup/);
+      return true;
+    },
+  );
+});
+
+test("BUTLER_PROVIDER=nativ without BUTLER_MODEL fails no_model instead of substituting a model", (t) => {
+  useEnv(t, {
+    BUTLER_PROVIDER: "nativ",
+    BUTLER_MODEL: undefined,
+    BUTLER_PROVIDER_BASE_URL: undefined,
+    BUTLER_PROVIDER_API_KEY_ENV: undefined,
+  });
+  assert.throws(() => createProvider(providerConfigFromEnv()), (error: Error & { code?: string }) => {
+    assert.equal(error.code, "no_model");
+    return true;
+  });
 });

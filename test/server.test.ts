@@ -687,3 +687,121 @@ test("POST /v1/tasks validates live and gates the stream behind one digest-bound
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+const PROVIDER_ENV_KEYS = ["BUTLER_PROVIDER", "BUTLER_PROVIDER_TYPE", "BUTLER_PROVIDER_BASE_URL", "BUTLER_MODEL", "BUTLER_PROVIDER_API_KEY_ENV"] as const;
+
+async function withProviderEnv(vars: Partial<Record<(typeof PROVIDER_ENV_KEYS)[number], string>>, run: () => Promise<void>): Promise<void> {
+  const previous = new Map<string, string | undefined>();
+  for (const key of PROVIDER_ENV_KEYS) {
+    previous.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  for (const [key, value] of Object.entries(vars)) process.env[key] = value;
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("unconfigured daemon boots: /health reports no provider and tasks fail fast with no_provider", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-unconfigured-"));
+  await withProviderEnv({}, async () => {
+    const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+    try {
+      const base = `http://127.0.0.1:${handle.port}`;
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+      const health = await fetch(`${base}/health`);
+      assert.equal(health.status, 200);
+      const healthBody = (await health.json()) as { ok: boolean; providerConfigured: boolean };
+      assert.equal(healthBody.ok, true);
+      assert.equal(healthBody.providerConfigured, false);
+      const provider = (await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: { baseUrl: string; model: string } };
+      assert.equal(provider.provider.baseUrl, "");
+      assert.equal(provider.provider.model, "");
+      const sources = await fetch(`${base}/v1/power-sources`, { headers });
+      assert.equal(sources.status, 200);
+      assert.equal(((await sources.json()) as { sources: unknown[] }).sources.length, 6);
+      const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "do something" }) });
+      assert.equal(started.status, 409);
+      const error = ((await started.json()) as { error: { code: string; message: string } }).error;
+      assert.equal(error.code, "no_provider");
+      assert.match(error.message, /Setup/);
+      assert.equal(handle.service.listTasks().length, 0, "a refused task must not be queued");
+    } finally {
+      await handle.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a provider without a chosen model fails tasks with no_model; an explicit per-task model runs", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-no-model-"));
+  const config = defaultConfig(root);
+  config.provider = { type: "openai-compatible", baseUrl: "http://127.0.0.1:9/v1", model: "" };
+  const handle = await startButlerServer({ ...config, server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const healthBody = (await (await fetch(`${base}/health`)).json()) as { providerConfigured: boolean };
+    assert.equal(healthBody.providerConfigured, false);
+    const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "pick nothing" }) });
+    assert.equal(started.status, 409);
+    const error = ((await started.json()) as { error: { code: string; message: string } }).error;
+    assert.equal(error.code, "no_model");
+    assert.match(error.message, /Setup/);
+    assert.equal(handle.service.listTasks().length, 0, "a refused task must not be queued");
+    const explicit = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "explicit model", provider: { model: "explicit-model" }, maxSteps: 1 }) });
+    assert.equal(explicit.status, 202, "an explicitly chosen per-task model is a user choice and must run");
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("setup attach while unconfigured selects a provider and /health reflects it", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-attach-unconfigured-"));
+  await withProviderEnv({}, async () => {
+    const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+    try {
+      const base = `http://127.0.0.1:${handle.port}`;
+      const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+      const attached = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:4b" }) });
+      assert.equal(attached.status, 200);
+      const healthBody = (await (await fetch(`${base}/health`)).json()) as { providerConfigured: boolean };
+      assert.equal(healthBody.providerConfigured, true);
+      const provider = (await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: { baseUrl: string; model: string } };
+      assert.equal(provider.provider.baseUrl, "http://127.0.0.1:11434/v1");
+      assert.equal(provider.provider.model, "qwen3:4b");
+    } finally {
+      await handle.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("explicit env configuration boots configured and is reported by /health and the snapshot", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-env-configured-"));
+  await withProviderEnv({
+    BUTLER_PROVIDER_TYPE: "openai-compatible",
+    BUTLER_PROVIDER_BASE_URL: "http://127.0.0.1:11434/v1",
+    BUTLER_MODEL: "env-chosen",
+  }, async () => {
+    const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+    try {
+      const base = `http://127.0.0.1:${handle.port}`;
+      const headers = { authorization: "Bearer test-token" };
+      const healthBody = (await (await fetch(`${base}/health`)).json()) as { providerConfigured: boolean };
+      assert.equal(healthBody.providerConfigured, true);
+      const provider = (await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: { baseUrl: string; model: string } };
+      assert.equal(provider.provider.baseUrl, "http://127.0.0.1:11434/v1");
+      assert.equal(provider.provider.model, "env-chosen");
+    } finally {
+      await handle.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

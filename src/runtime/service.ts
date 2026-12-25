@@ -4,7 +4,7 @@ import path from "node:path";
 import type { JsonObject } from "../core/canonical.js";
 import { assertApiKeyEnvName, assertProviderBaseUrl, type ButlerConfig } from "../config.js";
 import { assertWorkspace } from "../core/workspace.js";
-import { createProvider } from "../providers/index.js";
+import { assertProviderReady, createProvider } from "../providers/index.js";
 import type { ProviderConfig } from "../providers/types.js";
 import { missingPresetKeyEnv, probePowerSource, presetById } from "../providers/catalog.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
@@ -239,6 +239,9 @@ export class ButlerService {
 
   startTask(options: StartTaskOptions): TaskRecord {
     if (!options.prompt.trim()) throw new Error("prompt must be non-empty");
+    // Fail fast before queuing: an unconfigured daemon must tell the user to pick a provider and
+    // model, never silently run a branded default. An explicit per-task model patch is a choice.
+    assertProviderReady({ ...this.config.provider, ...sanitizeProviderPatch(options.provider) });
     const space = parseBrowserSpace(options.browserSpace);
     if (this.tasks.size >= 200) {
       const finished = [...this.tasks.values()].filter((task) => task.record.endedAt).sort((a, b) => (a.record.endedAt ?? 0) - (b.record.endedAt ?? 0));

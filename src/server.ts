@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { JsonObject } from "./core/canonical.js";
 import type { ButlerConfig } from "./config.js";
-import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace } from "./runtime/service.js";
+import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace, type TaskRecord } from "./runtime/service.js";
 import { detectLocalServers } from "./runtime/localProviders.js";
 import { powerSourcesView, ProviderHealthError } from "./providers/catalog.js";
 import { publicToolSpecs } from "./tools/registry.js";
+import { isProviderReady, NoModelError, NoProviderError } from "./providers/index.js";
 
 const VERSION = "0.2.0";
 const BODY_LIMIT = 1024 * 1024;
@@ -148,7 +149,7 @@ function authHeaders(){return {'authorization':'Bearer '+token,'content-type':'a
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x}
 async function api(path,opts){const r=await fetch(path,{...opts,headers:authHeaders()});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error&&j.error.message||r.statusText);return j}
 async function loadHealth(){try{const r=await fetch('/health');const j=await r.json();document.getElementById('health').textContent='v'+j.version}catch(e){document.getElementById('health').textContent='offline'}}
-async function loadProvider(){try{const j=await api('/v1/provider');const p=j.provider;document.getElementById('providerLine').textContent=p.baseUrl+' · '+p.model+(p.apiKeyEnv?' · key: '+p.apiKeyEnv:' · no key')}catch(e){document.getElementById('providerLine').textContent=e.message}}
+async function loadProvider(){try{const j=await api('/v1/provider');const p=j.provider;document.getElementById('providerLine').textContent=p.baseUrl?(p.baseUrl+' · '+(p.model||'no model picked yet')+(p.apiKeyEnv?' · key: '+p.apiKeyEnv:' · no key')):'No provider selected — pick a power source below, then choose a model.'}catch(e){document.getElementById('providerLine').textContent=e.message}}
 async function loadPowerSources(){
  const root=document.getElementById('powerSources');
  try{const j=await api('/v1/power-sources');const cur=j.current||{};root.innerHTML='';
@@ -260,7 +261,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
       if (url.pathname === "/health") {
-        sendJson(res, 200, { ok: true, version: VERSION });
+        sendJson(res, 200, { ok: true, version: VERSION, providerConfigured: isProviderReady(service.config.provider) });
         return;
       }
       if (req.method === "GET" && url.pathname === "/") {
@@ -432,14 +433,23 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           return;
         }
         const browserSpace = parseBrowserSpace(body.browserSpace);
-        const task = service.startTask({
-          prompt: body.prompt,
-          provider: providerPatch,
-          ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
-          ...(typeof body.auto === "boolean" ? { auto: body.auto } : {}),
-          ...(typeof body.live === "boolean" ? { live: body.live } : {}),
-          ...(browserSpace !== undefined ? { browserSpace } : {}),
-        });
+        let task: TaskRecord;
+        try {
+          task = service.startTask({
+            prompt: body.prompt,
+            provider: providerPatch,
+            ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
+            ...(typeof body.auto === "boolean" ? { auto: body.auto } : {}),
+            ...(typeof body.live === "boolean" ? { live: body.live } : {}),
+            ...(browserSpace !== undefined ? { browserSpace } : {}),
+          });
+        } catch (error) {
+          if (error instanceof NoProviderError || error instanceof NoModelError) {
+            sendError(res, 409, error.code, error.message);
+            return;
+          }
+          throw error;
+        }
         sendJson(res, 202, { task });
         return;
       }
