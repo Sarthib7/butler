@@ -112,21 +112,6 @@ export class CdpClient {
     return () => this.listeners.delete(listener);
   }
 
-  waitForEvent(method: string, predicate: (params: CdpValue, sessionId?: string) => boolean, timeoutMs: number): Promise<CdpValue> {
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        unsubscribe();
-        reject(new Error(`timed out waiting for ${method}`));
-      }, timeoutMs);
-      const unsubscribe = this.onEvent((eventMethod, params, sessionId) => {
-        if (eventMethod !== method || !predicate(params, sessionId)) return;
-        clearTimeout(timeout);
-        unsubscribe();
-        resolve(params);
-      });
-    });
-  }
-
   async call(method: string, params: CdpValue = {}, sessionId?: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<CdpValue> {
     if (this.closed) throw new Error("DevTools connection closed");
     const id = this.nextId;
@@ -170,6 +155,15 @@ export class CdpClient {
       // Already closed.
     }
   }
+}
+
+/** The subset of CdpClient the controller uses; lets tests inject a scripted transport.
+ * Test-only: an injected transport disables per-request network blocking (Fetch.enable). */
+export interface CdpTransport {
+  readonly isClosed: boolean;
+  call(method: string, params?: CdpValue, sessionId?: string, timeoutMs?: number): Promise<CdpValue>;
+  onEvent(listener: CdpEventListener): () => void;
+  close(): Promise<void>;
 }
 
 export function browserCandidates(): string[] {
@@ -386,8 +380,31 @@ const SNAPSHOT_DETAILS_FUNCTION = `function() {
 
 const VERIFY_ELEMENT_FUNCTION = `function() {
   ${ELEMENT_HELPERS}
-  return { role: butlerRoleFor(this), label: butlerLabelFor(this).slice(0, 180), disabled: Boolean(this.disabled) };
+  const rect = this.getBoundingClientRect();
+  const inputType = (this.getAttribute('type') || '').toLowerCase();
+  return {
+    role: butlerRoleFor(this),
+    label: butlerLabelFor(this).slice(0, 180),
+    kind: inputType || this.tagName.toLowerCase(),
+    connected: this.isConnected === true,
+    width: rect.width,
+    height: rect.height
+  };
 }`;
+
+interface LiveProbe {
+  role?: unknown;
+  label?: unknown;
+  kind?: unknown;
+  connected?: unknown;
+  width?: unknown;
+  height?: unknown;
+}
+
+interface GroundedRef {
+  ref: string;
+  expected: { role: string; label: string; kind: string | null };
+}
 
 interface SnapshotElement {
   ref: string;
@@ -451,7 +468,7 @@ async function assertNavigable(url: URL): Promise<void> {
 }
 
 export class BrowserController implements BrowserToolHost {
-  private cdp?: CdpClient;
+  private cdp?: CdpTransport;
   private sessionId?: string;
   private child: ChildProcess | undefined;
   private snapshotRecord: SnapshotRecord | undefined;
@@ -463,7 +480,7 @@ export class BrowserController implements BrowserToolHost {
 
   constructor(
     workspace: string,
-    private readonly options: { headless?: boolean; profileDir?: string } = {},
+    private readonly options: { headless?: boolean; profileDir?: string; transport?: CdpTransport; sessionId?: string } = {},
   ) {
     this.workspace = assertWorkspace(workspace);
   }
@@ -480,25 +497,36 @@ export class BrowserController implements BrowserToolHost {
       this.launching = undefined;
     }
     this.launching ??= (async () => {
-      const profileDir = this.options.profileDir ?? path.join(this.workspace, ".butler", "browser-profile");
-      const launched = await launchOrAttachBrowser(profileDir, this.options.headless ?? false);
-      if (launched.child) this.child = launched.child;
-      const cdp = await CdpClient.connect(launched.wsUrl);
+      let cdp: CdpTransport;
+      let sessionId: string;
+      if (this.options.transport) {
+        cdp = this.options.transport;
+        sessionId = this.options.sessionId ?? "butler-test-session";
+      } else {
+        const profileDir = this.options.profileDir ?? path.join(this.workspace, ".butler", "browser-profile");
+        const launched = await launchOrAttachBrowser(profileDir, this.options.headless ?? false);
+        if (launched.child) this.child = launched.child;
+        cdp = await CdpClient.connect(launched.wsUrl);
+        const created = asObject(await cdp.call("Target.createTarget", { url: "about:blank" }));
+        const targetId = created.targetId;
+        if (typeof targetId !== "string") throw new Error("Target.createTarget did not return targetId");
+        const attached = asObject(await cdp.call("Target.attachToTarget", { targetId, flatten: true }));
+        const attachedSessionId = attached.sessionId;
+        if (typeof attachedSessionId !== "string") throw new Error("Target.attachToTarget did not return sessionId");
+        sessionId = attachedSessionId;
+        await cdp.call("Page.enable", {}, sessionId);
+        await cdp.call("Runtime.enable", {}, sessionId);
+      }
       this.cdp = cdp;
-      const created = asObject(await cdp.call("Target.createTarget", { url: "about:blank" }));
-      const targetId = created.targetId;
-      if (typeof targetId !== "string") throw new Error("Target.createTarget did not return targetId");
-      const attached = asObject(await cdp.call("Target.attachToTarget", { targetId, flatten: true }));
-      const sessionId = attached.sessionId;
-      if (typeof sessionId !== "string") throw new Error("Target.attachToTarget did not return sessionId");
-      await cdp.call("Page.enable", {}, sessionId);
-      await cdp.call("Runtime.enable", {}, sessionId);
       cdp.onEvent((method, params, eventSessionId) => {
         if (eventSessionId !== sessionId) return;
         if (method === "Page.frameNavigated" || method === "Page.navigatedWithinDocument") void this.releaseSnapshot();
         if (method === "Fetch.requestPaused") void this.handlePausedRequest(cdp, sessionId, params);
       });
-      await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }] }, sessionId);
+      // An injected transport is test-only and bypasses per-request network blocking below.
+      if (!this.options.transport) {
+        await cdp.call("Fetch.enable", { patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }] }, sessionId);
+      }
       this.sessionId = sessionId;
     })();
     try {
@@ -509,7 +537,7 @@ export class BrowserController implements BrowserToolHost {
     }
   }
 
-  private async connection(): Promise<{ cdp: CdpClient; sessionId: string }> {
+  private async connection(): Promise<{ cdp: CdpTransport; sessionId: string }> {
     await this.ensure();
     const cdp = this.cdp;
     const sessionId = this.sessionId;
@@ -583,11 +611,50 @@ export class BrowserController implements BrowserToolHost {
     return asObject(asObject(result.result).value) as T;
   }
 
-  private async verifyElement(ref: string, target: Target): Promise<void> {
-    const live = await this.callOnElement<{ role?: unknown; label?: unknown }>(ref, VERIFY_ELEMENT_FUNCTION);
-    if (live.role !== target.role || live.label !== target.label) {
-      throw new Error(`browser ref ${ref} changed since the snapshot; take a new snapshot`);
+  private async groundForAction(ref: string): Promise<GroundedRef> {
+    const record = this.snapshotRecord;
+    const recorded = record?.elements.get(ref);
+    if (!record || !recorded) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+    const expected = { role: recorded.role, label: recorded.label, kind: recorded.kind ?? null };
+    let live: LiveProbe | undefined;
+    try {
+      live = await this.callOnElement<LiveProbe>(ref, VERIFY_ELEMENT_FUNCTION);
+    } catch (error) {
+      if (!(error instanceof Error && /stale browser ref/i.test(error.message))) throw error;
     }
+    // A navigation during the async probe releases the record synchronously. Never act on
+    // (or snapshot) a post-navigation page under an approval bound to the old snapshot.
+    if (this.snapshotRecord !== record) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
+    if (
+      live &&
+      live.connected === true &&
+      live.role === expected.role &&
+      live.label === expected.label &&
+      (live.kind ?? null) === expected.kind
+    ) {
+      return { ref, expected };
+    }
+    // The retained object is detached, replaced, or changed. Fail closed: take a FRESH
+    // snapshot so the model can re-target, but NEVER act under the old approval. A
+    // same-name element in the fresh snapshot is a different object; re-binding to it
+    // would widen the approval to an element the operator never approved.
+    const fresh = await this.snapshot();
+    // snapshot() produces this element shape; JsonObject erases the nested type.
+    const freshElements = (Array.isArray(fresh.elements) ? fresh.elements : []) as Array<{ ref: string; role: string; label: string; kind?: string }>;
+    const matches = freshElements.filter(
+      (element) => element.role === expected.role && element.label === expected.label && (element.kind ?? null) === expected.kind,
+    );
+    const snapshotId = String(fresh.snapshotId);
+    if (matches.length === 0) {
+      throw new Error(`browser ref ${ref} changed since the snapshot: ${expected.role} ${JSON.stringify(expected.label)} is no longer on the page; fresh snapshot ${snapshotId} was taken — retarget from it`);
+    }
+    if (matches.length > 1) {
+      const candidates = matches.map((element) => `@${element.ref}`).join(", ");
+      throw new Error(`browser ref ${ref} changed since the snapshot: ${matches.length} elements now match ${expected.role} ${JSON.stringify(expected.label)} (${candidates}) in fresh snapshot ${snapshotId}; retarget explicitly instead of guessing`);
+    }
+    // Even a unique same-name match is a different object than the approved one. Refuse to
+    // act under the old approval; point the model at the fresh ref to re-propose.
+    throw new Error(`browser ref ${ref} changed since the snapshot: ${expected.role} ${JSON.stringify(expected.label)} now refers to a different element (@${String(matches[0]!.ref)}) in fresh snapshot ${snapshotId}; retarget from it to get a new approval`);
   }
 
   currentSnapshotId(): string | undefined {
@@ -607,7 +674,7 @@ export class BrowserController implements BrowserToolHost {
     return assertNavigable(url);
   }
 
-  private async handlePausedRequest(cdp: CdpClient, sessionId: string, params: CdpValue): Promise<void> {
+  private async handlePausedRequest(cdp: CdpTransport, sessionId: string, params: CdpValue): Promise<void> {
     const requestId = params.requestId;
     if (typeof requestId !== "string") return;
     const request = asObject(params.request);
@@ -625,7 +692,7 @@ export class BrowserController implements BrowserToolHost {
     }
   }
 
-  private waitForNavigation(cdp: CdpClient, sessionId: string, frameId: string): Promise<{ committed: boolean; blockedUrl?: string; timedOut?: boolean }> {
+  private waitForNavigation(cdp: CdpTransport, sessionId: string, frameId: string): Promise<{ committed: boolean; blockedUrl?: string; timedOut?: boolean }> {
     return new Promise((resolve) => {
       let blockedListener: ((url: string, frameId?: string) => void) | undefined;
       const finish = (value: { committed: boolean; blockedUrl?: string; timedOut?: boolean }): void => {
@@ -744,20 +811,44 @@ export class BrowserController implements BrowserToolHost {
   }
 
   async click(ref: string): Promise<JsonObject> {
-    const target = this.lookup(ref);
-    if (!target) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
-    await this.verifyElement(ref, target);
-    const point = await this.callOnElement<{ x?: number; y?: number; covered?: boolean }>(
-      ref,
+    const grounded = await this.groundForAction(ref);
+    const point = await this.callOnElement<{
+      x?: number;
+      y?: number;
+      covered?: boolean;
+      invisible?: boolean;
+      role?: unknown;
+      label?: unknown;
+      kind?: unknown;
+      connected?: unknown;
+    }>(
+      grounded.ref,
       `function() {
+        ${ELEMENT_HELPERS}
         this.scrollIntoView({block:'center',inline:'center'});
         const r = this.getBoundingClientRect();
+        const inputType = (this.getAttribute('type') || '').toLowerCase();
+        const identity = { role: butlerRoleFor(this), label: butlerLabelFor(this).slice(0, 180), kind: inputType || this.tagName.toLowerCase(), connected: this.isConnected === true };
+        if (r.width <= 0 || r.height <= 0) return { invisible: true, ...identity };
         const x = r.left + r.width / 2;
         const y = r.top + r.height / 2;
         const top = document.elementFromPoint(x, y);
-        return { x, y, covered: Boolean(top && top !== this && !this.contains(top)) };
+        return { x, y, covered: Boolean(top && top !== this && !this.contains(top)), ...identity };
       }`,
     );
+    const drifted =
+      point.connected !== true ||
+      point.role !== grounded.expected.role ||
+      point.label !== grounded.expected.label ||
+      (point.kind ?? null) !== grounded.expected.kind;
+    if (drifted) {
+      await this.releaseSnapshot();
+      throw new Error(`browser ref ${ref} changed while clicking; take a new snapshot`);
+    }
+    if (point.invisible) {
+      await this.releaseSnapshot();
+      throw new Error(`browser ref ${ref} is not visible; take a new snapshot`);
+    }
     if (point.covered) {
       throw new Error(`browser ref ${ref} is covered by another element; refusing to click an element the operator cannot see`);
     }
@@ -772,32 +863,46 @@ export class BrowserController implements BrowserToolHost {
         sessionId,
       );
     }
+    const invalidatedSnapshot = this.currentSnapshotId() ?? "";
     await this.releaseSnapshot();
     await delay(150);
-    return { ref, clicked: true, invalidatedSnapshot: target.snapshot };
+    return { ref, clicked: true, invalidatedSnapshot };
   }
 
   async fill(ref: string, text: string): Promise<JsonObject> {
-    const target = this.lookup(ref);
-    if (!target) throw new Error(`stale browser ref ${ref}; take a new snapshot`);
-    await this.verifyElement(ref, target);
-    const result = await this.callOnElement<{ value?: unknown; disabled?: boolean; readOnly?: boolean; type?: string }>(
-      ref,
+    const grounded = await this.groundForAction(ref);
+    const result = await this.callOnElement<{ value?: unknown; disabled?: boolean; readOnly?: boolean; type?: string; connected?: boolean }>(
+      grounded.ref,
       `function(text) {
+        if (this.isConnected !== true) return { value: '', disabled: Boolean(this.disabled), readOnly: Boolean(this.readOnly), type: this.type || this.tagName.toLowerCase(), connected: false };
         this.scrollIntoView({block:'center',inline:'center'});
         this.focus();
+        // focus() can run page handlers that detach the node; never write into a detached node.
+        if (this.isConnected !== true) return { value: '', disabled: Boolean(this.disabled), readOnly: Boolean(this.readOnly), type: this.type || this.tagName.toLowerCase(), connected: false };
         const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
         if (descriptor && descriptor.set) descriptor.set.call(this, text); else this.value = text;
         this.dispatchEvent(new Event('input', { bubbles: true }));
         this.dispatchEvent(new Event('change', { bubbles: true }));
-        return { value: this.value, disabled: Boolean(this.disabled), readOnly: Boolean(this.readOnly), type: this.type || this.tagName.toLowerCase() };
+        // The input/change handlers may also detach the node; report the live connection state.
+        return { value: this.value, disabled: Boolean(this.disabled), readOnly: Boolean(this.readOnly), type: this.type || this.tagName.toLowerCase(), connected: this.isConnected === true };
       }`,
       [text],
     );
+    if (result.connected !== true) {
+      await this.releaseSnapshot();
+      throw new Error(`browser ref ${ref} detached while filling; take a new snapshot`);
+    }
     const actual = typeof result.value === "string" ? result.value : "";
     const verified = actual === text;
-    return { ref, expected: text, actual: target.role === "password" ? "[masked]" : actual, verified, disabled: result.disabled === true, readOnly: result.readOnly === true };
+    return {
+      ref,
+      expected: text,
+      actual: grounded.expected.role === "password" ? "[masked]" : actual,
+      verified,
+      disabled: result.disabled === true,
+      readOnly: result.readOnly === true,
+    };
   }
 
   async press(key: string): Promise<JsonObject> {
@@ -965,12 +1070,8 @@ export const browserFillTool: ToolDefinition = {
   },
   async execute(args, context): Promise<ToolResult> {
     const data = await context.browser.fill(validateRef(args), requireString(args, "text"));
-    return {
-      content: data.verified === true ? `filled @${validateRef(args)} and verified the value` : `fill verification failed for @${validateRef(args)}`,
-      data,
-      untrusted: true,
-      verified: data.verified === true,
-    };
+    const content = data.verified === true ? `filled @${validateRef(args)} and verified the value` : `fill verification failed for @${validateRef(args)}`;
+    return { content, data, untrusted: true, verified: data.verified === true };
   },
 };
 
