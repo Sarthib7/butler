@@ -335,3 +335,97 @@ test("revoking a seeded T1 grant makes the next direct fs.write ask digest-bound
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("dashboard is a setup-only console with provider attach and authority controls", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "dash-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const dashboard = await fetch(`${base}/`);
+    assert.equal(dashboard.status, 200);
+    assert.ok(dashboard.headers.get("content-type")?.includes("text/html"));
+    const body = await dashboard.text();
+    assert.ok(body.includes("#7aebff"));
+    assert.ok(body.includes("location.hash"));
+    assert.ok(body.includes("sessionStorage"));
+    assert.ok(body.includes("butler-token"));
+    assert.ok(body.includes("/v1/local-providers"));
+    assert.ok(body.includes('id="providerBase"'));
+    assert.ok(body.includes("autoT2"));
+    assert.ok(body.includes("Fn + Command"));
+    // Setup only: the ops console (task runner, approvals, digest confirmation) is not served here.
+    assert.ok(!body.includes("Start task"));
+    assert.ok(!body.includes("PENDING APPROVALS"));
+    assert.ok(!body.includes("digest.slice(0,8)"));
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("provider routes require the token and attach only loopback servers", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-provider-"));
+  const config = {
+    ...defaultConfig(root),
+    provider: {
+      type: "openai-compatible" as const,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "config-default",
+      apiKeyEnv: "TEST_CLOUD_KEY",
+    },
+    server: { host: "127.0.0.1", port: 0 },
+  };
+  const handle = await startButlerServer(config, { token: "provider-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer provider-token", "content-type": "application/json" };
+    const noAuth = await fetch(`${base}/v1/provider`);
+    assert.equal(noAuth.status, 401);
+    const initial = await fetch(`${base}/v1/provider`, { headers });
+    assert.equal(initial.status, 200);
+    const initialBody = (await initial.json()) as { provider: { type: string; baseUrl: string; model: string; apiKeyEnv?: string } };
+    assert.equal(initialBody.provider.baseUrl, config.provider.baseUrl);
+    assert.equal(initialBody.provider.model, config.provider.model);
+    assert.equal(initialBody.provider.apiKeyEnv, "TEST_CLOUD_KEY");
+    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://api.openai.com/v1" }) });
+    assert.equal(remote.status, 400);
+    const remoteBody = (await remote.json()) as { error: { code: string } };
+    assert.equal(remoteBody.error.code, "invalid_request");
+    const withKey = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKey: "secret" }) });
+    assert.equal(withKey.status, 400);
+    const unknownKey = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", bogus: 1 }) });
+    assert.equal(unknownKey.status, 400);
+    const attached = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", model: "m" }) });
+    assert.equal(attached.status, 200);
+    const attachedBody = (await attached.json()) as { provider: { type: string; baseUrl: string; model: string; apiKeyEnv?: string } };
+    assert.equal(attachedBody.provider.type, "openai-compatible");
+    assert.equal(attachedBody.provider.baseUrl, "http://127.0.0.1:9/v1");
+    assert.equal(attachedBody.provider.model, "m");
+    assert.equal("apiKeyEnv" in attachedBody.provider, false);
+    const after = await fetch(`${base}/v1/provider`, { headers });
+    const afterBody = (await after.json()) as { provider: { baseUrl: string; model: string } };
+    assert.equal(afterBody.provider.baseUrl, "http://127.0.0.1:9/v1");
+    assert.equal(afterBody.provider.model, "m");
+    const locals = await fetch(`${base}/v1/local-providers`, { headers });
+    assert.equal(locals.status, 200);
+    const localsBody = (await locals.json()) as { servers: unknown };
+    assert.ok(Array.isArray(localsBody.servers));
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("dashboard exposes the local model attach card", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-provider-ui-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "dash-token" });
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${handle.port}/`)).text();
+    assert.ok(body.includes("Detect local servers"));
+    assert.ok(body.includes("Attach"));
+    assert.ok(body.includes("/v1/local-providers"));
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

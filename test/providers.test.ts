@@ -1,7 +1,8 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { AnthropicProvider } from "../src/providers/anthropic.js";
 import { OpenAiCompatibleProvider } from "../src/providers/openai.js";
+import { createProvider, providerConfigFromEnv } from "../src/providers/index.js";
 import type { ChatMessage } from "../src/providers/types.js";
 
 type FetchInput = Parameters<typeof fetch>[0];
@@ -14,6 +15,21 @@ async function withFetch<T>(impl: (input: FetchInput, init?: RequestInit) => Pro
   } finally {
     globalThis.fetch = original;
   }
+}
+
+function useEnv(t: TestContext, vars: Record<string, string | undefined>): void {
+  const previous: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(vars)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
 }
 
 test("OpenAI-compatible provider normalizes tool calls", async () => {
@@ -128,4 +144,51 @@ test("Anthropic provider refuses HTTP redirects so x-api-key cannot leak", async
     },
   );
   assert.equal(seenRedirect, "error");
+});
+
+test("BUTLER_PROVIDER=nativ selects the local Nativ preset", (t) => {
+  useEnv(t, {
+    BUTLER_PROVIDER: "nativ",
+    BUTLER_MODEL: undefined,
+    BUTLER_PROVIDER_BASE_URL: undefined,
+    BUTLER_PROVIDER_API_KEY_ENV: undefined,
+  });
+  const config = providerConfigFromEnv();
+  assert.equal(config.type, "openai-compatible");
+  assert.equal(config.baseUrl, "http://127.0.0.1:8080/v1");
+  assert.equal(config.model, "local");
+  assert.equal(config.apiKeyEnv, undefined);
+});
+
+test("explicit provider env vars override the nativ preset", (t) => {
+  useEnv(t, {
+    BUTLER_PROVIDER: "nativ",
+    BUTLER_MODEL: "custom-model",
+    BUTLER_PROVIDER_BASE_URL: "http://127.0.0.1:9999/v1",
+    BUTLER_PROVIDER_API_KEY_ENV: "BUTLER_TEST_NATIVEV_KEY",
+  });
+  const config = providerConfigFromEnv();
+  assert.equal(config.type, "openai-compatible");
+  assert.equal(config.model, "custom-model");
+  assert.equal(config.baseUrl, "http://127.0.0.1:9999/v1");
+  assert.equal(config.apiKeyEnv, "BUTLER_TEST_NATIVEV_KEY");
+});
+
+test("createProvider from the nativ preset chats locally without an auth header", async (t) => {
+  useEnv(t, {
+    BUTLER_PROVIDER: "nativ",
+    BUTLER_MODEL: undefined,
+    BUTLER_PROVIDER_BASE_URL: undefined,
+    BUTLER_PROVIDER_API_KEY_ENV: undefined,
+  });
+  const provider = createProvider(providerConfigFromEnv());
+  await withFetch(async (url, init) => {
+    assert.equal(String(url), "http://127.0.0.1:8080/v1/chat/completions");
+    assert.equal(new Headers(init?.headers).has("authorization"), false);
+    assert.equal(JSON.parse(String(init?.body)).model, "local");
+    return new Response('{"choices":[{"message":{"content":"hello"}}]}', { status: 200 });
+  }, async () => {
+    const response = await provider.chat({ model: "local", messages: [], tools: [] });
+    assert.equal(response.content, "hello");
+  });
 });

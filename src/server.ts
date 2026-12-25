@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { JsonObject } from "./core/canonical.js";
 import type { ButlerConfig } from "./config.js";
 import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace } from "./runtime/service.js";
+import { detectLocalServers } from "./runtime/localProviders.js";
 import { publicToolSpecs } from "./tools/registry.js";
 
 const VERSION = "0.1.7";
@@ -61,29 +62,69 @@ function dashboardHtml(): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Butler</title>
+<title>Butler · Setup</title>
 <style>
-:root{color-scheme:light dark;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0f1115;color:#e8eaf0}
-body{margin:0;padding:24px;max-width:1100px;margin:auto}
-h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin-top:28px}.muted{color:#9aa3b2;font-size:13px}
-.card{background:#171b23;border:1px solid #2b3240;border-radius:12px;padding:16px;margin-top:12px}
-.row{display:flex;gap:12px;align-items:center;justify-content:space-between}.grow{flex:1}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}
-button{border:0;border-radius:8px;padding:8px 12px;font-weight:650;cursor:pointer}.approve{background:#75d39a;color:#062013}.decline{background:#f08383;color:#2a0707}.stop{background:#2f394b;color:#e8eaf0}
-input,textarea,select{background:#0f1115;color:#e8eaf0;border:1px solid #384153;border-radius:8px;padding:9px;width:100%;box-sizing:border-box}textarea{min-height:80px;margin-top:8px}
-label{font-size:13px;color:#aab2c0;display:block;margin:10px 0 5px}.tier{font-weight:700}.T2{color:#f4bf75}.T3{color:#f08383}.status{display:inline-block;border:1px solid #465068;border-radius:999px;padding:2px 8px;font-size:12px}
+:root{--night:#05070a;--glass:#0c0d11;--cyan:#7aebff;--muted:#a4afb9;--rim:#ffffff26;--emerald:#34D399;--amber:#FBBF24;--rose:#FB7185;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;background:var(--night);color:#fff;-webkit-font-smoothing:antialiased}
+header{display:flex;align-items:center;gap:12px;padding:20px 28px;border-bottom:1px solid var(--rim)}
+header svg{width:34px;height:17px;color:#fff}header h1{font-size:20px;font-weight:600;letter-spacing:-.5px;margin:0}
+.pill{margin-left:auto;border:1px solid var(--rim);border-radius:99px;padding:3px 12px;font-size:12px;color:var(--muted)}
+.pill .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--emerald);box-shadow:0 0 10px #7aebffaf;margin-right:6px}
+main{max-width:1080px;margin:0 auto;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.card{background:var(--glass);border:1px solid var(--rim);border-radius:12px;padding:18px}
+.card h2{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--cyan);margin:0 0 12px}
+.full{grid-column:1/-1}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all;color:var(--muted)}
+button{border:1px solid var(--rim);border-radius:99px;background:#ffffff08;color:#fff;padding:7px 14px;font-weight:550;cursor:pointer;font-size:13px}
+button:hover{color:var(--cyan);border-color:currentColor}
+button.primary{background:var(--cyan);color:var(--night);border-color:var(--cyan)}
+input,select{background:#0f1115;color:#e8eaf0;border:1px solid #384153;border-radius:9px;padding:8px;font-size:13px;width:100%}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+.row{display:flex;gap:10px;align-items:center}.grow{flex:1}
+.server{border-top:1px solid var(--rim);padding:10px 0;display:flex;gap:12px;align-items:center}.server .grow{min-width:0}
+.tier{font-weight:700;font-size:12px}.T0,.T1{color:var(--emerald)}.T2{color:var(--amber)}.T3{color:var(--rose)}
+table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px 6px;border-bottom:1px solid var(--rim);vertical-align:top}
+.status{font-size:12px;color:var(--muted);min-height:16px;margin-top:8px}
+.tool{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--rim);font-size:13px}.tool span:last-child{color:var(--muted);font-size:12px}
+footer{max-width:1080px;margin:0 auto;padding:0 28px 28px;color:var(--muted);font-size:13px}
+kbd{display:inline-grid;place-items:center;color:#c4ccd1;font:13px -apple-system,BlinkMacSystemFont,sans-serif;background:#ffffff08;border:1px solid #ffffff2e;border-radius:7px;padding:3px 7px 5px;box-shadow:0 2px #fff2}
+@media (max-width:820px){main{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
+<header>
+<svg viewBox="59 95 138 66" aria-hidden="true"><path d="M68 97 108 117Q112 119 112 123V133Q112 137 108 139L68 159Q60 159 60 151V105Q60 97 68 97ZM188 97 148 117Q144 119 144 123V133Q144 137 148 139L188 159Q196 159 196 151V105Q196 97 188 97Z" fill="currentColor"/><rect x="120" y="116" width="16" height="24" rx="5.5" fill="var(--cyan)"/></svg>
 <h1>Butler</h1>
-<div class="muted">Local computer-use coordination. Approvals are bound to the exact action digest.</div>
-<div class="card">
-  <div class="row"><strong>New task</strong><button class="stop" onclick="refresh()">Refresh</button></div>
-  <label>Prompt</label><textarea id="prompt" placeholder="Example: open example.com and read the page title"></textarea>
-  <label>Max steps</label><input id="maxSteps" type="number" min="1" max="100" value="8">
-  <div class="row" style="margin-top:12px"><span class="muted" id="formStatus"></span><button class="approve" onclick="startTask()">Start task</button></div>
-</div>
-<h2>Pending approvals</h2><div id="approvals"></div>
-<h2>Tasks</h2><div id="tasks"></div>
+<span class="pill" id="health">checking</span>
+</header>
+<main>
+<section class="card">
+<h2>Model</h2>
+<div class="mono" id="providerLine">loading…</div>
+<div class="status" id="providerStatus"></div>
+<button onclick="detect()">Detect local servers</button>
+<div id="servers"></div>
+<label>Base URL (loopback)</label><input id="providerBase" placeholder="http://127.0.0.1:8080/v1">
+<label>Model</label><input id="providerModel" placeholder="model id or local path">
+<label>API key env name (optional)</label><input id="providerKey" placeholder="NATIV_API_KEY">
+<div class="status" id="manualStatus"></div>
+<button class="primary" onclick="applyManual()">Attach</button>
+</section>
+<section class="card">
+<h2>Authority</h2>
+<div class="row"><input type="checkbox" id="autoT2" style="width:auto" onchange="setAutoT2(this.checked)"><label for="autoT2" style="margin:0">Auto-approve T2 actions</label></div>
+<p class="mono">Everyday actions run without asking; everything stays logged in the transcript and Esc takes over.</p>
+<table id="grants"></table>
+<label>Grant a tool a tier</label>
+<div class="row"><select id="grantTool" class="grow"></select><select id="grantTier" style="width:80px"><option>T1</option><option>T2</option><option>T3</option></select><button onclick="addGrant()">Grant</button></div>
+<div class="status" id="grantStatus"></div>
+</section>
+<section class="card full">
+<h2>Tools</h2>
+<div id="tools">loading…</div>
+</section>
+</main>
+<footer>Setup only. To use Butler, press <strong>Fn + Command</strong> and talk. Stop anytime: <kbd>Esc</kbd> or say stop.</footer>
 <script>
 const fragment=new URLSearchParams(location.hash.replace(/^#/,''));
 const token=fragment.get('token')||sessionStorage.getItem('butler-token')||'';
@@ -91,61 +132,40 @@ if(token)sessionStorage.setItem('butler-token',token);
 function authHeaders(){return {'authorization':'Bearer '+token,'content-type':'application/json'}}
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x}
 async function api(path,opts){const r=await fetch(path,{...opts,headers:authHeaders()});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error&&j.error.message||r.statusText);return j}
-async function startTask(){
- const prompt=document.getElementById('prompt').value;
- const maxSteps=Number(document.getElementById('maxSteps').value)||8;
- const status=document.getElementById('formStatus');status.textContent='starting';
- try{await api('/v1/tasks',{method:'POST',body:JSON.stringify({prompt,maxSteps})});document.getElementById('prompt').value='';status.textContent='started';refresh()}catch(e){status.textContent=e.message}
+async function loadHealth(){try{const r=await fetch('/health');const j=await r.json();document.getElementById('health').textContent='v'+j.version}catch(e){document.getElementById('health').textContent='offline'}}
+async function loadProvider(){try{const j=await api('/v1/provider');const p=j.provider;document.getElementById('providerLine').textContent=p.baseUrl+' · '+p.model+(p.apiKeyEnv?' · key: '+p.apiKeyEnv:' · no key')}catch(e){document.getElementById('providerLine').textContent=e.message}}
+async function detect(){
+ const s=document.getElementById('providerStatus');s.textContent='scanning loopback…';
+ try{const j=await api('/v1/local-providers');const root=document.getElementById('servers');root.innerHTML='';s.textContent=j.servers.length?j.servers.length+' local server(s) found':'No local servers detected';
+  for(const sv of j.servers){const row=el('div','server');const g=el('div','grow');g.appendChild(el('div','',sv.name));g.appendChild(el('div','mono',sv.baseUrl+' · '+sv.models.length+' model(s)'));
+   const b=el('button','','Attach');b.onclick=async()=>{try{await api('/v1/provider',{method:'POST',body:JSON.stringify({baseUrl:sv.baseUrl,...(sv.models[0]?{model:sv.models[0]}:{})})});s.textContent='attached '+sv.name;loadProvider()}catch(err){s.textContent=err.message}};
+   row.appendChild(g);row.appendChild(b);root.appendChild(row)}}catch(e){s.textContent=e.message}
 }
-async function decide(digest,approved,confirmation){
- const body=confirmation?{approve:approved,confirmation}:{approve:approved};
- try{await api('/v1/approvals/'+digest,{method:'POST',body:JSON.stringify(body)});refresh()}catch(e){alert(e.message)}
+async function applyManual(){
+ const st=document.getElementById('manualStatus');st.textContent='';
+ try{const body={baseUrl:document.getElementById('providerBase').value.trim()};
+  const m=document.getElementById('providerModel').value.trim();if(m)body.model=m;
+  const k=document.getElementById('providerKey').value.trim();if(k)body.apiKeyEnv=k;
+  await api('/v1/provider',{method:'POST',body:JSON.stringify(body)});st.textContent='attached';loadProvider()}catch(e){st.textContent=e.message}
 }
-async function stopTask(id){
- try{await api('/v1/tasks/'+id+'/stop',{method:'POST',body:'{}'});refresh()}catch(e){alert(e.message)}
+async function loadAuthority(){
+ try{const j=await api('/v1/authority');const a=j.authority;document.getElementById('autoT2').checked=!!a.autoT2;
+  const t=document.getElementById('grants');t.innerHTML='';
+  for(const g of a.grants||[]){const tr=document.createElement('tr');
+   tr.appendChild(el('td','tier '+g.tier,g.tier));tr.appendChild(el('td','mono',g.tool));
+   const td=document.createElement('td');const b=el('button','','Revoke');b.onclick=async()=>{await api('/v1/grants/'+g.id,{method:'DELETE'});loadAuthority()};td.appendChild(b);tr.appendChild(td);t.appendChild(tr)}}catch(e){document.getElementById('grantStatus').textContent=e.message}
 }
-function renderApprovals(items){
- const root=document.getElementById('approvals');root.innerHTML='';
- if(!items.length){root.appendChild(el('div','muted','No pending approvals'));return}
- for(const a of items){
-  const card=el('div','card');
-  const row=el('div','row');
-  const main=el('div','grow');main.appendChild(el('div','tier '+a.tier,a.tier+' approval'));
-  main.appendChild(el('div','',a.readback));main.appendChild(el('div','mono muted',a.digest));
-  const buttons=el('div');
-  const yes=el('button','approve','Approve');
-  if(a.tier==='T3'){
-   const wanted=a.digest.slice(0,8);
-   const input=el('input');input.placeholder='type '+wanted+' to approve';input.style.marginBottom='8px';input.autocomplete='off';
-   yes.onclick=()=>decide(a.digest,true,input.value.trim());
-   buttons.appendChild(input);
-  }else{
-   yes.onclick=()=>decide(a.digest,true);
-  }
-  const no=el('button','decline','Decline');no.onclick=()=>decide(a.digest,false);
-  buttons.appendChild(yes);buttons.appendChild(document.createTextNode(' '));buttons.appendChild(no);
-  row.appendChild(main);row.appendChild(buttons);card.appendChild(row);root.appendChild(card);
- }
+async function setAutoT2(v){try{await api('/v1/authority',{method:'POST',body:JSON.stringify({autoT2:v})});loadAuthority()}catch(e){alert(e.message)}}
+async function addGrant(){
+ const st=document.getElementById('grantStatus');
+ try{await api('/v1/grants',{method:'POST',body:JSON.stringify({tool:document.getElementById('grantTool').value,tier:document.getElementById('grantTier').value})});st.textContent='granted';loadAuthority()}catch(e){st.textContent=e.message}
 }
-function renderTasks(items){
- const root=document.getElementById('tasks');root.innerHTML='';
- if(!items.length){root.appendChild(el('div','muted','No tasks yet'));return}
- for(const t of items){
-  const card=el('div','card');
-  const row=el('div','row');
-  const main=el('div','grow');main.appendChild(el('span','status',t.status));main.appendChild(document.createTextNode(' '));
-  main.appendChild(el('strong','',t.prompt.slice(0,140)));main.appendChild(el('div','mono muted',t.id));
-  if(t.finalText)main.appendChild(el('div','muted',t.finalText.slice(0,240)));
-  if(t.error)main.appendChild(el('div','muted','error: '+t.error));
-  row.appendChild(main);
-  if(t.status==='running'||t.status==='queued'){const stop=el('button','stop','Stop');stop.onclick=()=>stopTask(t.id);row.appendChild(stop)}
-  card.appendChild(row);root.appendChild(card);
- }
+async function loadTools(){
+ try{const j=await api('/v1/tools');const root=document.getElementById('tools');root.innerHTML='';const sel=document.getElementById('grantTool');sel.innerHTML='';
+  for(const t of j.tools){const row=el('div','tool');row.appendChild(el('span','tier '+t.tier,t.tier));row.appendChild(el('span','',t.name));row.appendChild(el('span','',t.description));root.appendChild(row);
+   const o=document.createElement('option');o.value=t.name;o.textContent=t.name;sel.appendChild(o)}}catch(e){document.getElementById('tools').textContent=e.message}
 }
-async function refresh(){
- try{const [a,t]=await Promise.all([api('/v1/approvals',{}),api('/v1/tasks',{})]);renderApprovals(a.approvals||[]);renderTasks(t.tasks||[])}catch(e){document.getElementById('approvals').innerHTML='';document.getElementById('approvals').appendChild(el('div','muted',e.message))}
-}
-refresh();setInterval(refresh,2000);
+loadHealth();loadProvider();loadAuthority();loadTools();
 </script>
 </body>
 </html>`;
@@ -196,6 +216,54 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       }
       if (req.method === "GET" && url.pathname === "/v1/authority") {
         sendJson(res, 200, { authority: service.authority.snapshot() });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/v1/provider") {
+        sendJson(res, 200, { provider: service.providerSnapshot() });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/v1/provider") {
+        const body = await readJson(req);
+        if ("apiKey" in body) {
+          sendError(res, 400, "invalid_request", "do not send API keys to Butler; use apiKeyEnv in config");
+          return;
+        }
+        for (const key of Object.keys(body)) {
+          if (key !== "baseUrl" && key !== "model" && key !== "apiKeyEnv") {
+            sendError(res, 400, "invalid_request", `provider accepts only {baseUrl, model?, apiKeyEnv?}; unknown key: ${key}`);
+            return;
+          }
+        }
+        if (typeof body.baseUrl !== "string") {
+          sendError(res, 400, "invalid_request", "baseUrl must be a string");
+          return;
+        }
+        if (body.model !== undefined && typeof body.model !== "string") {
+          sendError(res, 400, "invalid_request", "model must be a string");
+          return;
+        }
+        if (body.apiKeyEnv !== undefined && typeof body.apiKeyEnv !== "string") {
+          sendError(res, 400, "invalid_request", "apiKeyEnv must be a string");
+          return;
+        }
+        try {
+          const provider = service.attachProvider({
+            baseUrl: body.baseUrl,
+            ...(typeof body.model === "string" ? { model: body.model } : {}),
+            ...(typeof body.apiKeyEnv === "string" ? { apiKeyEnv: body.apiKeyEnv } : {}),
+          });
+          sendJson(res, 200, { provider });
+        } catch (error) {
+          if (error instanceof TypeError) {
+            sendError(res, 400, "invalid_request", error.message);
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/v1/local-providers") {
+        sendJson(res, 200, { servers: await detectLocalServers() });
         return;
       }
       if (req.method === "POST" && url.pathname === "/v1/authority") {

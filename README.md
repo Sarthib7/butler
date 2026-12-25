@@ -103,6 +103,16 @@ Local AI means your Mac processes requests instead of sending them to an online 
 
 **Building from this source?** Setup offers the three providers by name. Choose yours, click **Refresh models**, and select your downloaded model. You can also start speaking from the menu bar with **Talk to Butler**. These changes aren’t in the v0.1.7 download.
 
+### Run locally with Nativ
+
+Start the [Nativ](https://runnativ.ai) server, which serves an OpenAI-compatible API at `http://127.0.0.1:8080/v1`. Then run this from the repo:
+
+```bash
+BUTLER_PROVIDER=nativ node dist/cli.js serve
+```
+
+You can also copy `butler.config.nativ.json` to `butler.config.json`. If the Nativ server has an API key, name the environment variable holding it via `BUTLER_PROVIDER_API_KEY_ENV` or `apiKeyEnv` — never write the key into the config. Tool calling depends on the local model loaded in Nativ.
+
 ### Privacy and task history
 
 - **Your AI:** A local address alone doesn’t guarantee local processing. Check that the server runs your model on this Mac and doesn’t forward requests. If you choose an online provider, it receives instructions and relevant results, which may include private content. Its retention policy applies.

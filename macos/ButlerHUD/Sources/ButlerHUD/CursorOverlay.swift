@@ -175,6 +175,8 @@ final class CursorPointerView: NSView {
   private let pointerGroup = CALayer()
   private let cursorShadow = CAShapeLayer()
   private let fill = CAShapeLayer()
+  private let facet = CAShapeLayer()
+  private let ticks = CAShapeLayer()
   private let outline = CAShapeLayer()
   private let chip = CALayer()
   private let text = CATextLayer()
@@ -215,12 +217,9 @@ final class CursorPointerView: NSView {
     let path = CGMutablePath()
     // Top-left tip in screen space is (0, maxY) in layer coordinates.
     path.move(to: CGPoint(x: 0, y: 28))
-    path.addLine(to: CGPoint(x: 0, y: 6.4))
-    path.addLine(to: CGPoint(x: 6.1, y: 11.1))
-    path.addLine(to: CGPoint(x: 10.1, y: 2.4))
-    path.addLine(to: CGPoint(x: 13.5, y: 3.7))
-    path.addLine(to: CGPoint(x: 9.5, y: 12.5))
-    path.addLine(to: CGPoint(x: 16.2, y: 12.5))
+    path.addLine(to: CGPoint(x: 20, y: 14))
+    path.addLine(to: CGPoint(x: 11, y: 13))
+    path.addLine(to: CGPoint(x: 6, y: 4))
     path.closeSubpath()
     return path
   }
@@ -234,7 +233,7 @@ final class CursorPointerView: NSView {
     pointerGroup.anchorPoint = CGPoint(x: 0, y: 1)
     pointerGroup.masksToBounds = false
     let path = Self.arrowPath()
-    for shape in [cursorShadow, fill, outline] {
+    for shape in [cursorShadow, fill, facet, outline, ticks] {
       shape.frame = pointerGroup.bounds
       shape.path = path
       shape.masksToBounds = false
@@ -244,12 +243,27 @@ final class CursorPointerView: NSView {
     cursorShadow.fillColor = nil
     cursorShadow.strokeColor = NSColor(white: 0, alpha: 0.55).cgColor
     cursorShadow.lineWidth = 3.8
-    fill.strokeColor = nil
+    // A folded edge and two short signal marks, clear of the click target.
+    let fold = CGMutablePath()
+    fold.move(to: CGPoint(x: 4, y: 22))
+    fold.addLine(to: CGPoint(x: 11, y: 13))
+    fold.addLine(to: CGPoint(x: 6, y: 4))
+    fold.closeSubpath()
+    facet.path = fold
+    facet.fillColor = NSColor(white: 0, alpha: 0.5).cgColor
+    let signal = CGMutablePath()
+    signal.move(to: CGPoint(x: 13, y: 10))
+    signal.addLine(to: CGPoint(x: 17, y: 5))
+    signal.move(to: CGPoint(x: 17, y: 11))
+    signal.addLine(to: CGPoint(x: 19, y: 8.5))
+    ticks.path = signal
+    ticks.fillColor = nil
+    ticks.lineWidth = 1.8
     outline.fillColor = nil
     outline.strokeColor = NSColor(white: 1, alpha: 0.96).cgColor
     outline.lineWidth = 1.4
 
-    chip.cornerRadius = 8
+    chip.cornerRadius = 5
     chip.backgroundColor = NSColor(srgbRed: 0.06, green: 0.07, blue: 0.09, alpha: 0.94).cgColor
     chip.borderWidth = 1
     chip.shadowColor = NSColor.black.cgColor
@@ -273,7 +287,7 @@ final class CursorPointerView: NSView {
     applyTone(state.tone)
     let attributed = NSAttributedString(string: state.label, attributes: [
       .font: Self.font,
-      .foregroundColor: NSColor.white,
+      .foregroundColor: NSColor(cgColor: toneColor(state.tone)) ?? .white,
       .kern: 0.6,
     ])
     CATransaction.begin()
@@ -295,6 +309,7 @@ final class CursorPointerView: NSView {
     CATransaction.setDisableActions(true)
     pointerGroup.setAffineTransform(CGAffineTransform(scaleX: target, y: target))
     CATransaction.commit()
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
     let animation = CASpringAnimation(keyPath: "transform.scale")
     animation.fromValue = pressed ? 1.0 : 0.90
     animation.toValue = target
@@ -320,15 +335,16 @@ final class CursorPointerView: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     fill.fillColor = color
+    ticks.strokeColor = color
     chip.borderColor = color.copy(alpha: 0.55)
     CATransaction.commit()
   }
 
   private func toneColor(_ tone: CursorTone) -> CGColor {
     switch tone {
-    case .active: return NSColor(srgbRed: 0.24, green: 0.55, blue: 1.0, alpha: 1).cgColor
-    case .approval: return NSColor(srgbRed: 1.0, green: 0.72, blue: 0.25, alpha: 1).cgColor
-    case .critical: return NSColor(srgbRed: 1.0, green: 0.38, blue: 0.48, alpha: 1).cgColor
+    case .active: return NSColor(srgbRed: 0.48, green: 0.92, blue: 1.0, alpha: 1).cgColor
+    case .approval: return NSColor(srgbRed: 0.98, green: 0.75, blue: 0.14, alpha: 1).cgColor
+    case .critical: return NSColor(srgbRed: 0.98, green: 0.44, blue: 0.52, alpha: 1).cgColor
     }
   }
 
@@ -338,7 +354,7 @@ final class CursorPointerView: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     host.contentsScale = scale
-    for sublayer in [cursorShadow, fill, outline, pointerGroup, chip, text] {
+    for sublayer in [cursorShadow, fill, facet, ticks, outline, pointerGroup, chip, text] {
       sublayer.contentsScale = scale
     }
     pointerGroup.position = layout.tipPoint

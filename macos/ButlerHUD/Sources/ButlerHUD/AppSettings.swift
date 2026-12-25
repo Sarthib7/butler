@@ -124,8 +124,18 @@ final class AppSettings {
   private(set) var lemonadeBaseURL: String {
     didSet { defaults.set(lemonadeBaseURL, forKey: "lemonadeBaseURL") }
   }
+  var onDeviceSpeechOnly: Bool {
+    didSet { defaults.set(onDeviceSpeechOnly, forKey: "onDeviceSpeechOnly") }
+  }
   var speakReplies: Bool {
     didSet { defaults.set(speakReplies, forKey: "speakReplies") }
+  }
+  // Suggest local AI in a fresh setup without changing any stored provider.
+  var setupProvider: ButlerProvider {
+    if !onboardingCompleted && defaults.object(forKey: "provider") == nil && defaults.object(forKey: "model") == nil {
+      return .ollama
+    }
+    return provider
   }
   var effectiveModel: String {
     let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,6 +156,7 @@ final class AppSettings {
     ollamaBaseURL = defaults.string(forKey: "ollamaBaseURL") ?? ButlerProvider.ollama.defaultBaseURL
     lmStudioBaseURL = defaults.string(forKey: "lmStudioBaseURL") ?? ButlerProvider.lmStudio.defaultBaseURL
     lemonadeBaseURL = defaults.string(forKey: "lemonadeBaseURL") ?? ButlerProvider.lemonade.defaultBaseURL
+    onDeviceSpeechOnly = defaults.bool(forKey: "onDeviceSpeechOnly")
     speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? false
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
   }

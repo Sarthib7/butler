@@ -10,6 +10,7 @@ import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
 import { AuthorityStore } from "./authority.js";
+import { isLoopbackBaseUrl } from "./localProviders.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -40,6 +41,19 @@ export function sanitizeProviderPatch(patch: Partial<ProviderConfig> | undefined
   if (typeof patch?.maxTokens === "number") out.maxTokens = patch.maxTokens;
   if (typeof patch?.temperature === "number") out.temperature = patch.temperature;
   return out;
+}
+
+export interface ProviderSnapshot {
+  type: ProviderConfig["type"];
+  baseUrl: string;
+  model: string;
+  apiKeyEnv?: string;
+}
+
+export interface AttachProviderInput {
+  baseUrl: string;
+  model?: string;
+  apiKeyEnv?: string;
 }
 
 export interface StartTaskOptions {
@@ -175,6 +189,23 @@ export class ButlerService {
 
   getTask(id: string): TaskRecord | undefined {
     return this.tasks.get(id)?.record;
+  }
+
+  providerSnapshot(): ProviderSnapshot {
+    const { type, baseUrl, model, apiKeyEnv } = this.config.provider;
+    return { type, baseUrl, model, ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}) };
+  }
+
+  attachProvider(input: AttachProviderInput): ProviderSnapshot {
+    if (typeof input?.baseUrl !== "string" || !isLoopbackBaseUrl(input.baseUrl)) {
+      throw new TypeError("baseUrl must be a loopback http(s) URL");
+    }
+    const provider: ProviderConfig = { ...this.config.provider, type: "openai-compatible", baseUrl: input.baseUrl };
+    delete provider.apiKeyEnv; // an endpoint change never inherits the previous key variable (matches mergeConfig)
+    if (typeof input.model === "string" && input.model !== "") provider.model = input.model;
+    if (typeof input.apiKeyEnv === "string" && input.apiKeyEnv !== "") provider.apiKeyEnv = input.apiKeyEnv;
+    this.config.provider = provider;
+    return this.providerSnapshot();
   }
 
   startTask(options: StartTaskOptions): TaskRecord {

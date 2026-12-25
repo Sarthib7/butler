@@ -26,7 +26,7 @@ enum ButlerPermission: String, CaseIterable, Identifiable {
     case .accessibility: "Control apps & cursor"
     case .screenRecording: "Capture screenshots (quit and reopen Butler after granting)"
     case .microphone: "Listen while you speak"
-    case .speech: "On-device voice to text when available"
+    case .speech: "May use Apple servers if local speech is unavailable"
     }
   }
 
@@ -130,7 +130,7 @@ private struct SetupHeader: View {
       ButlerBrandBadge(size: 38)
       VStack(alignment: .leading, spacing: 4) {
         Text("Butler").font(.system(size: 19, weight: .semibold))
-        Text("Local voice computer-use for macOS").font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
+        Text("Talk to your Mac or type a task").font(.system(size: 12)).foregroundStyle(ButlerGlass.muted)
       }
       Spacer(minLength: 8)
       switch status {
@@ -270,9 +270,9 @@ private struct SetupProvider: View {
 
   private var endpointHint: String {
     switch provider {
-    case .ollama: "Default: http://localhost:11434/v1 · loopback needs no key"
-    case .lmStudio: "Default: http://localhost:1234/v1 · loopback needs no key"
-    case .lemonade: "Default: http://localhost:13305/v1 · loopback needs no key"
+    case .ollama: "Default: http://localhost:11434/v1 · no key needed"
+    case .lmStudio: "Default: http://localhost:1234/v1 · no key needed"
+    case .lemonade: "Default: http://localhost:13305/v1 · no key needed"
     case .custom: "Local example: http://127.0.0.1:11434/v1"
     case .openai, .anthropic: ""
     }
@@ -281,9 +281,16 @@ private struct SetupProvider: View {
   var body: some View {
     GlassCard {
       VStack(alignment: .leading, spacing: 10) {
-        Label("API Access", systemImage: "key.horizontal").font(.system(size: 13, weight: .semibold))
-        GlassSegments(values: ButlerProvider.allCases, selection: $provider, title: \.displayName)
+        Label("Choose where your AI runs", systemImage: "desktopcomputer").font(.system(size: 13, weight: .semibold))
+        GlassSegments(values: [ButlerProvider.ollama, .lmStudio, .lemonade, .openai, .anthropic, .custom], selection: $provider, title: \.displayName)
           .accessibilityLabel("Provider")
+        if provider.usesEditableEndpoint && CustomEndpoint(endpoint)?.isLoopback == true {
+          Text("For privacy, run a downloaded model on this Mac. Start its server, then choose Refresh models. Avoid cloud models if you want requests to stay local.")
+            .foregroundStyle(ButlerGlass.cyan)
+        } else {
+          Text("An online provider can receive your request and app content. For local AI, choose Ollama, LM Studio, or Lemonade with a downloaded model.")
+            .foregroundStyle(ButlerGlass.amber)
+        }
         if provider.usesEditableEndpoint {
           VStack(alignment: .leading, spacing: 5) {
             Text("Endpoint URL").foregroundStyle(ButlerGlass.muted)
@@ -406,7 +413,7 @@ private struct SetupProvider: View {
 }
 
 private struct SetupVoice: View {
-  let settings: AppSettings
+  @Bindable var settings: AppSettings
   let speaker: VoiceSpeaker
 
   var body: some View {
@@ -416,7 +423,7 @@ private struct SetupVoice: View {
         HStack(alignment: .top, spacing: 12) {
           VStack(alignment: .leading, spacing: 4) {
             Text("Speak replies aloud").font(.system(size: 12, weight: .semibold))
-            Text("Off by default. Replies appear as text in the HUD. One fixed system voice when enabled.")
+            Text("Hear answers and ask follow-up questions. Leave this off for text replies. Press Esc to end the conversation.")
               .font(.system(size: 11)).foregroundStyle(ButlerGlass.muted)
           }
           Spacer(minLength: 8)
@@ -433,7 +440,7 @@ private struct SetupVoice: View {
           .accessibilityLabel("Speak replies aloud")
         }
         HStack {
-          Text("Voice: system English (Samantha)")
+          Text("Voice: macOS English")
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(ButlerGlass.muted)
           Spacer()
@@ -444,6 +451,12 @@ private struct SetupVoice: View {
           .buttonStyle(GlassButtonStyle())
           .disabled(!settings.speakReplies)
         }
+        Divider()
+        Toggle("Only recognize speech on this Mac", isOn: $settings.onDeviceSpeechOnly)
+          .font(.system(size: 12, weight: .semibold))
+          .toggleStyle(.switch)
+        Text("Applies the next time Butler listens. If on-device speech isn’t available, type a task instead. This doesn’t change where your AI runs.")
+          .foregroundStyle(ButlerGlass.muted)
       }
       .font(.system(size: 11, weight: .medium))
     }
@@ -517,9 +530,10 @@ private struct OnboardingForm: View {
     self.permissionsChanged = permissionsChanged
     self.openDiagnostics = openDiagnostics
     self.close = close
-    _provider = State(initialValue: settings.provider)
+    let initialProvider = settings.setupProvider
+    _provider = State(initialValue: initialProvider)
     _models = State(initialValue: [settings.provider: settings.model])
-    _endpoint = State(initialValue: settings.baseURL(for: settings.provider))
+    _endpoint = State(initialValue: settings.baseURL(for: initialProvider))
   }
 
   private var credentialScope: String {
@@ -548,6 +562,8 @@ private struct OnboardingForm: View {
             .disabled(daemon.status == .starting)
           SetupPermissions(granted: granted, refresh: refreshPermissions)
           SetupVoice(settings: settings, speaker: speaker)
+          Text("Butler keeps task history on this Mac until you remove it. Apps and websites may still send or sync data.")
+            .font(.system(size: 11)).foregroundStyle(ButlerGlass.muted)
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 1)

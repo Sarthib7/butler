@@ -60,6 +60,10 @@ final class HUDState {
     }
   }
 
+  var canStartConversation: Bool {
+    !inConversation && (phase == .idle || showsReply)
+  }
+
   func toggleConversation() {
     if inConversation {
       endConversation()
@@ -136,6 +140,8 @@ final class HUDState {
             }
             return
           }
+          // A spoken error must not reopen the mic and repeat a failed startup.
+          self.inConversation = false
           self.showError(message)
         }
       )

@@ -1,0 +1,48 @@
+# Butler architecture
+
+Last updated: 2026-12-24 (base revision `0c794c4`, branch `feat/landing-page`; dashboard + Nativ provider changes in working tree).
+
+Butler is a local coordination layer for computer-use agents. A loopback HTTP server exposes a browser dashboard and a JSON API. Every computer-use action passes through the kernel and binds approvals to an action digest.
+
+## Server and dashboard
+
+- `startButlerServer()` builds the HTTP server and refuses non-loopback binds unless `BUTLER_ALLOW_REMOTE=1` (`src/server.ts:171`).
+- `GET /` serves the dashboard HTML unauthenticated; the token arrives via the URL fragment, never the query string (`src/server.ts:347`).
+- `dashboardHtml()` returns a single embedded HTML string: the brand-styled, Cursor-style workspace (`src/server.ts:58`). It uses the landing design tokens (`--night:#05070a`, `--glass:#0c0d11`, `--cyan:#7aebff`, `--muted:#a4afb9`, `--rim:#ffffff26`; see `BRAND.md` and `docs/site.css`). Layout: setup-only console — Model card (current provider, Detect local servers, per-server Attach), Authority card (autoT2 toggle, grants table, grant/revoke), and a read-only Tools list. Runtime interaction is voice-first via the macOS HUD and the CLI, not this page. The bowtie mark is inlined as SVG.
+- Client state: the fragment token is copied to `sessionStorage["butler-token"]`; `authHeaders()` sends it as `Bearer`. The setup page loads once; no polling. There is no SSE/websocket endpoint.
+- Approvals: T2 approves/declines by API; T3 requires a typed digest-prefix confirmation (`confirmation = digest.slice(0,8)`), rendered monospace. The server maps a valid prefix to the `key` channel and rejects T3 API approval (`src/server.ts:489`).
+
+## Providers
+
+- `ChatProvider` interface and `ProviderConfig` live in `src/providers/types.ts`.
+- `OpenAiCompatibleProvider` posts to `{baseUrl}/chat/completions`, omits `authorization` when no `apiKeyEnv` is set, refuses redirects, and redacts echoed keys (`src/providers/openai.ts`).
+- `AnthropicProvider` handles the Anthropic Messages shape (`src/providers/anthropic.ts`).
+- `createProvider()` selects by `type` (`src/providers/index.ts:19`).
+- `nativProvider` is a local preset: `openai-compatible`, `http://127.0.0.1:8080/v1`, model `local`, no key (`src/providers/index.ts:12`). Nativ serves an OpenAI-compatible API on that address.
+- Local attach: `src/runtime/localProviders.ts` probes loopback OpenAI-compatible servers (Ollama 11434, LM Studio 1234, Nativ/mlx-vlm 8080) via `GET {baseUrl}/models`. `ButlerService.attachProvider()` (`src/runtime/service.ts:199`) switches the daemon provider to a loopback URL only, sets `openai-compatible`, and drops any inherited `apiKeyEnv` on endpoint change. Routes: `GET/POST /v1/provider`, `GET /v1/local-providers` (`src/server.ts`, behind the token gate). The dashboard's Local model card detects and attaches from the browser.
+- `providerConfigFromEnv()` returns the Nativ preset when `BUTLER_PROVIDER=nativ`, honoring `BUTLER_PROVIDER_BASE_URL`, `BUTLER_MODEL`, and optional `BUTLER_PROVIDER_API_KEY_ENV`; deepseek/anthropic/default behavior is unchanged otherwise (`src/providers/index.ts:24`).
+- Config merge accepts `baseUrl`/`model`/`apiKeyEnv` generically (`src/config.ts`). Example local config: `butler.config.nativ.json`. Setup docs: `README.md:106`.
+
+## Trust boundaries
+
+- Loopback-only bind; dashboard token in the URL fragment; Bearer auth compared with `timingSafeEqual` (`src/server.ts:154`).
+- Approvals bind to the action digest; the approval channel is server-assigned, never client-asserted. T3 rejects API approval in the kernel. The setup dashboard does not render approvals; the HUD and CLI are the approval surfaces.
+- No raw API keys in config or requests; `apiKeyEnv` names an environment variable only.
+- Attach accepts loopback base URLs only; raw `apiKey` bodies are rejected; endpoint changes never inherit the previous key variable.
+- Providers refuse HTTP redirects so keys cannot leak to another host.
+- Tool output from pages, files, and shell is untrusted data; taint handling stays in `src/runtime/actions.ts`.
+
+## Data and state
+
+- Token: browser `sessionStorage`. Tasks and pending approvals: in-memory via `ButlerService` (`src/runtime/service.ts`).
+- Transcripts: hash-chained NDJSON files on disk under the workspace, served read-only by `GET /v1/transcripts/:id`.
+
+## Async and error boundaries
+
+- Dashboard refresh is polling-based; provider calls use `AbortSignal.timeout(120_000)` combined with the task abort signal.
+- `BadRequestError` and `InvalidBrowserSpaceError` map to HTTP 400; `BrowserSpaceInUseError` to 409; other errors to 500 (`src/server.ts:505`).
+
+## Verification
+
+- Build: `npm run build`. Tests: `npm test` (137 tests; browser integration gated by `BUTLER_BROWSER_TEST=1`).
+- Dashboard markup test: `test/server.test.ts:339`. Provider preset tests: `test/providers.test.ts`.

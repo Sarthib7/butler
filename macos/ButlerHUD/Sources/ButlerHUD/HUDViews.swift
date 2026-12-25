@@ -4,25 +4,27 @@ import QuartzCore
 import SwiftUI
 
 struct AudioBarsView: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let level: Float
-  private let weights: [CGFloat] = [0.45, 0.82, 1.0, 0.78, 0.48]
+  private let weights: [CGFloat] = [0.25, 0.55, 0.9, 0.62, 1.0, 0.5, 0.3]
 
   var body: some View {
     HStack(spacing: 2.5) {
       ForEach(weights.indices, id: \.self) { idx in
-        let height = max(3, min(13, CGFloat(level) * 16 * weights[idx]))
+        let height = max(3, min(20, CGFloat(level) * 24 * weights[idx]))
         Capsule()
-          .fill(idx == 2 ? ButlerGlass.cyan : Color.white.opacity(0.85))
+          .fill(ButlerGlass.cyan)
           .frame(width: 2.2, height: height)
-          .animation(.spring(response: 0.16, dampingFraction: 0.72), value: level)
+          .animation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.72), value: level)
       }
     }
-    .frame(height: 13)
+    .frame(height: 20)
     .accessibilityHidden(true)
   }
 }
 
 private struct OrbitalSpinner: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var angle = 0.0
 
   var body: some View {
@@ -38,6 +40,7 @@ private struct OrbitalSpinner: View {
       .frame(width: 12, height: 12)
       .accessibilityHidden(true)
       .onAppear {
+        guard !reduceMotion else { return }
         withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { angle = 360 }
       }
   }
@@ -45,6 +48,22 @@ private struct OrbitalSpinner: View {
 
 struct HUDPillView: View {
   @Bindable var state: HUDState
+
+  private var takeOverButton: some View {
+    Button {
+      state.takeOver()
+    } label: {
+      Text("Take over · Esc")
+        .font(.system(size: 11.5, weight: .medium))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.white.opacity(0.08), in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75) }
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .help("Stop Butler immediately (Esc)")
+  }
 
   var body: some View {
     let glassShape = state.phase == .approval
@@ -56,52 +75,29 @@ struct HUDPillView: View {
       case .idle:
         EmptyView()
 
-      case .listening:
-        HStack(spacing: 9) {
-          ButlerBowtieMark(width: 17)
-          AudioBarsView(level: state.audioLevel)
-          Text(state.transcript.isEmpty ? "Listening…" : state.transcript)
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(state.transcript.isEmpty ? Color.white.opacity(0.55) : Color.white.opacity(0.95))
-            .lineLimit(1)
-            .truncationMode(.head)
-            .frame(width: 200, alignment: .leading)
-          Button("End") {
-            state.endConversation()
+      case .listening, .working:
+        let listening = state.phase == .listening
+        HStack(spacing: 12) {
+          if listening {
+            AudioBarsView(level: state.audioLevel)
+          } else {
+            OrbitalSpinner()
+              .frame(width: 30)
           }
-          .buttonStyle(.plain)
-          .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(Color.white.opacity(0.75))
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(Color.white.opacity(0.09), in: Capsule())
-        }
-
-      case .working:
-        HStack(spacing: 9) {
-          ButlerBowtieMark(width: 17)
-          OrbitalSpinner()
-          Text(state.currentActionLabel)
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.95))
+          Text(listening ? (state.transcript.isEmpty ? "Listening…" : state.transcript) : state.currentActionLabel)
+            .font(.system(size: 14, weight: .medium))
             .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(width: 150, alignment: .leading)
-          Button("Stop · Esc") {
-            state.takeOver()
-          }
-          .buttonStyle(.plain)
-          .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(ButlerGlass.rose)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(ButlerGlass.rose.opacity(0.14), in: Capsule())
-          .overlay { Capsule().strokeBorder(ButlerGlass.rose.opacity(0.32), lineWidth: 0.75) }
-          .help("Stop Butler immediately (Esc)")
+            .truncationMode(listening ? .head : .middle)
+            .frame(width: 228, alignment: .leading)
+            .help(listening ? state.transcript : state.currentActionLabel)
+          takeOverButton
         }
 
       case .approval:
         if let approval = state.pendingApproval {
+          let prefix = String(approval.digest.prefix(8))
+          let typed = state.t3Confirmation.trimmingCharacters(in: .whitespacesAndNewlines)
+          let canApprove = approval.tier != "T3" || (typed.count >= 8 && approval.digest.hasPrefix(typed))
           VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
               ButlerBowtieMark(width: 15)
@@ -111,16 +107,11 @@ struct HUDPillView: View {
                 .padding(.vertical, 2)
                 .background(approval.tier == "T3" ? ButlerGlass.rose.opacity(0.24) : ButlerGlass.amber.opacity(0.22), in: Capsule())
                 .foregroundStyle(approval.tier == "T3" ? ButlerGlass.rose : ButlerGlass.amber)
-              Text("Approve action")
+              Text("Review action")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
               Spacer()
-              Button("Esc") {
-                state.takeOver()
-              }
-              .buttonStyle(.plain)
-              .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-              .foregroundStyle(.white.opacity(0.5))
+              takeOverButton
             }
 
             Text(approval.readback)
@@ -130,8 +121,9 @@ struct HUDPillView: View {
               .help(approval.readback)
 
             if approval.tier == "T3" {
-              let prefix = String(approval.digest.prefix(8))
-              TextField("Type \(prefix) to confirm", text: $state.t3Confirmation)
+              Text("Type \(prefix) to confirm this action.")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+              TextField("Confirmation code", text: $state.t3Confirmation)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11.5, design: .monospaced))
             } else if state.inConversation {
@@ -150,6 +142,8 @@ struct HUDPillView: View {
               .padding(.horizontal, 11)
               .padding(.vertical, 4)
               .background(ButlerGlass.cyan, in: Capsule())
+              .disabled(!canApprove)
+              .opacity(canApprove ? 1 : 0.5)
 
               Button("Decline") {
                 state.decideApproval(approve: false)
@@ -162,7 +156,7 @@ struct HUDPillView: View {
               .background(Color.white.opacity(0.09), in: Capsule())
             }
           }
-          .frame(width: 316, alignment: .leading)
+          .frame(width: 384, alignment: .leading)
         }
 
       case .done(let message):
@@ -211,8 +205,8 @@ struct HUDPillView: View {
         }
       }
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, state.phase == .approval ? 12 : 7)
+    .padding(.horizontal, 16)
+    .padding(.vertical, state.phase == .approval ? 14 : 10)
     .background {
       glassShape
         .fill(
@@ -228,7 +222,7 @@ struct HUDPillView: View {
         .overlay {
           glassShape.stroke(
             LinearGradient(
-              colors: [.white.opacity(0.22), .white.opacity(0.05)],
+              colors: [state.phase == .listening ? ButlerGlass.cyan.opacity(0.62) : .white.opacity(0.22), .white.opacity(0.09)],
               startPoint: .top,
               endPoint: .bottom
             ),

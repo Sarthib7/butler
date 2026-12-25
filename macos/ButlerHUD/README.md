@@ -4,13 +4,13 @@ Menu-bar voice HUD for Butler on macOS.
 
 ## What it does
 
-- Press `Fn + Command` (or `Fn + Control`) anywhere on macOS to start or stop a one-on-one voice conversation.
-- Uses on-device Apple Speech (`SFSpeechRecognizer` + `AVAudioEngine` with voice processing) with live partial text, audio bars, and automatic end-of-turn detection.
-- Speaks Butler replies aloud via `AVSpeechSynthesizer` and stops speaking immediately when you start talking (barge-in).
+- Choose **Talk to Butler** in the menu bar or press `Fn + Command` (or `Fn + Control`) to start speaking.
+- Apple Speech uses on-device recognition when available. Enable **Only recognize speech on this Mac** to prevent online fallback for dictation and voice approval. This setting is separate from your choice of AI provider.
+- Turn on **Speak replies aloud** to hear the response. Butler closes the mic while speaking and listens for a follow-up afterward. Replies are text-only by default.
 - Shows an animated click-through screen-edge glow across active displays while listening, working, or waiting for approval.
 - Shows a click-through action label beside the cursor while Butler is working.
 - Handles T2 approvals by voice (`approve`, `okay`, `yes`, or `decline`, `no`) or button click; T3 approvals keep the typed 8-character digest check.
-- Press `Esc`, tap `Fn`, or click `Take over` at any time to stop the active task.
+- Press `Esc`, press `Fn + Command`, or click `Take over` at any time to stop the active task.
 
 ## Build and run
 

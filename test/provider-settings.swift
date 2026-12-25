@@ -6,6 +6,8 @@ struct ProviderSettingsChecks {
     let name = "ai.butler.test.\(UUID())"
     let defaults = UserDefaults(suiteName: name)!
     defer { defaults.removePersistentDomain(forName: name) }
+    precondition(AppSettings(defaults: defaults).setupProvider == .ollama)
+    precondition(defaults.object(forKey: "provider") == nil)
     defaults.set("  ", forKey: "model")
     var settings = AppSettings(defaults: defaults)
     precondition(settings.effectiveModel == "gpt-4.1")
@@ -13,6 +15,7 @@ struct ProviderSettingsChecks {
     precondition(settings.requiresAPIKey)
     defaults.set(ButlerProvider.anthropic.rawValue, forKey: "provider")
     settings = AppSettings(defaults: defaults)
+    precondition(settings.setupProvider == .anthropic)
     precondition(settings.effectiveModel == "claude-sonnet-4-5")
     precondition(settings.effectiveBaseURL == "https://api.anthropic.com")
     precondition(settings.requiresAPIKey)
@@ -62,6 +65,9 @@ struct ProviderSettingsChecks {
     defaults.set("legacy-voice-id", forKey: "voiceIdentifier")
     defaults.set(1.2, forKey: "speechRate")
     settings = AppSettings(defaults: defaults)
+    precondition(!settings.onDeviceSpeechOnly)
+    settings.onDeviceSpeechOnly = true
+    precondition(AppSettings(defaults: defaults).onDeviceSpeechOnly)
     precondition(!settings.speakReplies)
     settings.speakReplies = true
     precondition(settings.speakReplies)

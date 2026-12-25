@@ -9,12 +9,27 @@ export const defaultOpenAiProvider: ProviderConfig = {
   apiKeyEnv: "DEEPSEEK_API_KEY",
 };
 
+export const nativProvider: ProviderConfig = {
+  type: "openai-compatible",
+  baseUrl: "http://127.0.0.1:8080/v1",
+  model: "local",
+};
+
 export function createProvider(config: ProviderConfig): ChatProvider {
   if (config.type === "anthropic") return new AnthropicProvider(config);
   return new OpenAiCompatibleProvider(config);
 }
 
 export function providerConfigFromEnv(): ProviderConfig {
+  if (process.env.BUTLER_PROVIDER === "nativ") {
+    const apiKeyEnv = process.env.BUTLER_PROVIDER_API_KEY_ENV;
+    return {
+      type: "openai-compatible",
+      baseUrl: process.env.BUTLER_PROVIDER_BASE_URL ?? nativProvider.baseUrl,
+      model: process.env.BUTLER_MODEL ?? nativProvider.model,
+      ...(apiKeyEnv ? { apiKeyEnv } : {}),
+    };
+  }
   const type = process.env.BUTLER_PROVIDER_TYPE === "anthropic" ? "anthropic" : "openai-compatible";
   if (type === "anthropic") {
     return {
