@@ -206,61 +206,13 @@ private struct RecessedField<Content: View>: View {
   }
 }
 
-private struct RecommendedModel: View {
-  let provider: ButlerProvider
-  @Binding var model: String
-  @State private var expanded = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    let selected = model.isEmpty ? provider.defaultModel : model
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 5) {
-        Text("Model:").foregroundStyle(ButlerGlass.muted)
-        Text(selected).font(.system(.caption, design: .monospaced)).lineLimit(1)
-        if selected == provider.defaultModel {
-          Text("(recommended)").foregroundStyle(ButlerGlass.muted)
-        }
-        Spacer()
-        Button {
-          withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }
-        } label: {
-          Label(expanded ? "Hide" : "Change", systemImage: expanded ? "chevron.up" : "chevron.down")
-            .foregroundStyle(ButlerGlass.cyan)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Customize model")
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-      }
-      if expanded {
-        HStack(spacing: 6) {
-          ForEach(provider.recommendedModels, id: \.self) { name in
-            Button {
-              model = name
-            } label: {
-              GlassPill(title: name, color: selected == name ? ButlerGlass.cyan : ButlerGlass.muted,
-                        icon: selected == name ? "checkmark" : "circle.fill")
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(selected == name ? .isSelected : [])
-          }
-        }
-        RecessedField(icon: "cpu") {
-          TextField("Any model ID…", text: $model).accessibilityLabel("Model ID")
-        }
-      }
-    }
-    .font(.system(size: 11))
-  }
-}
-
 private struct SetupProvider: View {
   @Binding var provider: ButlerProvider
   @Binding var key: String
   @Binding var model: String
   @Binding var endpoint: String
   let saved: Bool
-  let models: [String]
+  let models: [ModelDiscovery.DiscoveredModel]
   let modelsLoading: Bool
   let modelError: String?
   let clearKey: () -> Void
@@ -302,68 +254,86 @@ private struct SetupProvider: View {
               .font(.system(size: 10, design: .monospaced)).foregroundStyle(ButlerGlass.muted)
               .lineLimit(2)
           }
-          VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-              Text("Model ID").foregroundStyle(ButlerGlass.muted)
-              Spacer()
-              Button(action: refreshModels) {
-                HStack(spacing: 5) {
-                  if modelsLoading {
-                    ProgressView().controlSize(.small)
-                  } else {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
-                  }
-                  Text("Refresh models").font(.system(size: 11, weight: .semibold))
+        }
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 8) {
+            Text("Model").foregroundStyle(ButlerGlass.muted)
+            Spacer()
+            Button(action: refreshModels) {
+              HStack(spacing: 5) {
+                if modelsLoading {
+                  ProgressView().controlSize(.small)
+                } else {
+                  Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
                 }
-                .foregroundStyle(ButlerGlass.cyan)
+                Text("Refresh models").font(.system(size: 11, weight: .semibold))
               }
-              .buttonStyle(.plain)
-              .disabled(modelsLoading)
-              .accessibilityLabel("Refresh models")
+              .foregroundStyle(ButlerGlass.cyan)
             }
-            RecessedField(icon: "cpu") {
-              TextField("e.g. llama3.3 or qwen2.5-coder", text: $model)
-                .accessibilityLabel("Model ID")
+            .buttonStyle(.plain)
+            .disabled(modelsLoading)
+            .accessibilityLabel("Refresh models")
+          }
+          if modelsLoading {
+            HStack(spacing: 6) {
+              ProgressView().controlSize(.small)
+              Text("Loading models…").font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
             }
-            if !models.isEmpty {
+          }
+          if !models.isEmpty {
+            ScrollView {
               VStack(alignment: .leading, spacing: 3) {
-                ForEach(models.prefix(6), id: \.self) { name in
+                ForEach(models, id: \.id) { entry in
                   Button {
-                    selectModel(name)
+                    selectModel(entry.id)
                   } label: {
                     HStack(spacing: 5) {
-                      Image(systemName: model == name ? "checkmark" : "circle")
+                      Image(systemName: model == entry.id ? "checkmark" : "circle")
                         .font(.system(size: 8.5, weight: .bold))
-                      Text(name)
-                        .font(.system(size: 10, design: .monospaced))
-                        .lineLimit(1)
+                      VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.id)
+                          .font(.system(size: 10, design: .monospaced))
+                          .lineLimit(1)
+                        if let label = entry.displayName {
+                          Text(label)
+                            .font(.system(size: 9))
+                            .foregroundStyle(ButlerGlass.muted)
+                            .lineLimit(1)
+                        }
+                      }
+                      Spacer(minLength: 0)
                     }
-                    .foregroundStyle(model == name ? ButlerGlass.cyan : Color.white.opacity(0.85))
+                    .foregroundStyle(model == entry.id ? ButlerGlass.cyan : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                   }
                   .buttonStyle(.plain)
-                  .accessibilityLabel("Use model \(name)")
-                  .accessibilityAddTraits(model == name ? .isSelected : [])
-                }
-                if models.count > 6 {
-                  Text("\(models.count - 6) more available. Type a model ID or refine the server list.")
-                    .font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
+                  .accessibilityLabel("Use model \(entry.id)")
+                  .accessibilityAddTraits(model == entry.id ? .isSelected : [])
                 }
               }
-              .padding(8)
-              .background(ButlerGlass.inset, in: RoundedRectangle(cornerRadius: 8))
-              .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(ButlerGlass.border, lineWidth: 1).allowsHitTesting(false)
-              }
             }
-            if let modelError {
-              Text(modelError)
-                .font(.system(size: 10))
-                .foregroundStyle(ButlerGlass.rose)
-                .lineLimit(3)
-                .textSelection(.enabled)
+            .frame(maxHeight: 170)
+            .padding(8)
+            .background(ButlerGlass.inset, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+              RoundedRectangle(cornerRadius: 8).strokeBorder(ButlerGlass.border, lineWidth: 1).allowsHitTesting(false)
             }
+          }
+          if let modelError {
+            Text(modelError)
+              .font(.system(size: 10))
+              .foregroundStyle(ButlerGlass.rose)
+              .lineLimit(3)
+              .textSelection(.enabled)
+          }
+          RecessedField(icon: "cpu") {
+            TextField("Fallback: type any model ID", text: $model)
+              .accessibilityLabel("Model ID")
+          }
+          if model.isEmpty {
+            Text("Choose a model above, or type a model ID. Nothing is selected by default.")
+              .font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
           }
         }
         RecessedField(icon: "key") {
@@ -400,9 +370,6 @@ private struct SetupProvider: View {
             Spacer()
             Button("Clear", action: clearKey).buttonStyle(GlassButtonStyle())
           }
-        }
-        if !provider.usesEditableEndpoint {
-          RecommendedModel(provider: provider, model: $model)
         }
       }
       .font(.system(size: 11, weight: .medium))
@@ -469,6 +436,7 @@ private struct SetupFooter: View {
   let ready: Bool
   let starting: Bool
   let canSave: Bool
+  let hint: String?
   let openDiagnostics: () -> Void
   let startOrClose: () -> Void
 
@@ -485,6 +453,12 @@ private struct SetupFooter: View {
       } else if started && !ready {
         Text("Engine running. Grant Accessibility to use Fn + Command.")
           .font(.system(size: 11)).foregroundStyle(ButlerGlass.amber)
+      }
+      if !started && !canSave, let hint {
+        Text(hint)
+          .font(.system(size: 11))
+          .foregroundStyle(ButlerGlass.muted)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
       Button(action: startOrClose) {
         Text(ready ? "Ready · Press Fn + Command" : started ? "Done" : starting ? "Starting…" : "Save & Start Butler")
@@ -517,9 +491,10 @@ private struct OnboardingForm: View {
   @State private var error: String?
   @State private var started = false
   @State private var confirmClear = false
-  @State private var modelsFound: [String] = []
+  @State private var modelsFound: [ModelDiscovery.DiscoveredModel] = []
   @State private var modelsLoading = false
   @State private var modelError: String?
+  @State private var refreshDebounce: Task<Void, Never>?
 
   init(settings: AppSettings, daemon: DaemonManager, speaker: VoiceSpeaker,
        permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void,
@@ -542,9 +517,17 @@ private struct OnboardingForm: View {
 
   private var canSave: Bool {
     let draft = (models[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let effective = draft.isEmpty ? provider.defaultModel : draft
-    guard !effective.isEmpty else { return false }
+    guard !draft.isEmpty else { return false }
     return saved || !key.isEmpty || !provider.requiresAPIKey(at: endpoint)
+  }
+
+  private var saveHint: String? {
+    let draft = (models[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if draft.isEmpty { return "Choose a model from the list, or enter a model ID, to save." }
+    if !saved && key.isEmpty && provider.requiresAPIKey(at: endpoint) {
+      return "Paste an API key for \(provider.displayName) to save."
+    }
+    return nil
   }
 
   var body: some View {
@@ -571,6 +554,7 @@ private struct OnboardingForm: View {
       SetupFooter(error: error ?? daemonError, started: running,
                   ready: running && granted.contains(.accessibility), starting: daemon.status == .starting,
                   canSave: canSave,
+                  hint: saveHint,
                   openDiagnostics: openDiagnostics) {
         if running { close() }
         else { Task { await saveAndStart() } }
@@ -596,17 +580,20 @@ private struct OnboardingForm: View {
     .onChange(of: credentialScope, initial: true) { previous, current in
       if previous != current { key = "" }
       saved = settings.hasAPIKey(for: provider, endpoint: endpoint)
+      scheduleModelRefresh()
     }
     .onChange(of: key) {
       modelsFound = []
       modelError = nil
       discardResult()
+      scheduleModelRefresh()
     }
     .onChange(of: models) { discardResult() }
     .onChange(of: endpoint) {
       modelsFound = []
       modelError = nil
       discardResult()
+      scheduleModelRefresh()
     }
     .confirmationDialog("Clear the saved \(provider.displayName) key?", isPresented: $confirmClear, titleVisibility: .visible) {
       Button("Clear Key", role: .destructive) {
@@ -623,6 +610,7 @@ private struct OnboardingForm: View {
         }
       }
     }
+    .onDisappear { refreshDebounce?.cancel() }
   }
 
   private var daemonError: String? {
@@ -643,6 +631,20 @@ private struct OnboardingForm: View {
     }
   }
 
+  private func scheduleModelRefresh() {
+    refreshDebounce?.cancel()
+    refreshDebounce = Task {
+      try? await Task.sleep(for: .milliseconds(600))
+      guard !Task.isCancelled else { return }
+      let hasKey = !key.isEmpty || settings.hasAPIKey(for: provider, endpoint: endpoint)
+      guard hasKey || !provider.requiresAPIKey(at: endpoint) else { return }
+      if provider.usesEditableEndpoint {
+        guard CustomEndpoint(endpoint) != nil else { return }
+      }
+      await refreshModels()
+    }
+  }
+
   private func refreshModels() async {
     guard !modelsLoading else { return }
     let providerAtStart = provider
@@ -654,11 +656,11 @@ private struct OnboardingForm: View {
     modelError = nil
     defer { modelsLoading = false }
     do {
-      let found = try await ModelDiscovery.listModels(endpoint: endpointAtStart, key: keyValue)
+      let found = try await ModelDiscovery.listModelEntries(endpoint: endpointAtStart, key: keyValue, provider: providerAtStart)
       guard provider == providerAtStart, endpoint == endpointAtStart, key == keyAtStart else { return }
       modelsFound = found
       if found.isEmpty {
-        modelError = "No models listed. Enter a model ID manually."
+        modelError = "No models listed for this key. Enter a model ID manually."
       }
     } catch {
       guard provider == providerAtStart, endpoint == endpointAtStart, key == keyAtStart else { return }
@@ -669,6 +671,7 @@ private struct OnboardingForm: View {
 
   private func saveAndStart() async {
     error = nil
+    guard canSave else { error = saveHint; return }
     do {
       try settings.saveConfiguration(provider: provider, model: models[provider] ?? "", endpoint: endpoint, key: key)
       key = ""
