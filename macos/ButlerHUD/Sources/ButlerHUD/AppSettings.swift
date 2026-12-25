@@ -3,6 +3,7 @@ import Observation
 import Security
 
 enum ButlerProvider: String, CaseIterable, Identifiable {
+  case unselected
   case openai
   case anthropic
   case deepseek
@@ -14,6 +15,7 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
   var id: Self { self }
   var displayName: String {
     switch self {
+    case .unselected: "Not selected"
     case .openai: "OpenAI"
     case .anthropic: "Anthropic"
     case .deepseek: "DeepSeek"
@@ -25,6 +27,7 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
   }
   var apiKeyEnv: String {
     switch self {
+    case .unselected: ""
     case .openai: "OPENAI_API_KEY"
     case .anthropic: "ANTHROPIC_API_KEY"
     case .deepseek: "DEEPSEEK_API_KEY"
@@ -34,11 +37,11 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     case .custom: "BUTLER_CUSTOM_API_KEY"
     }
   }
-  var defaultModel: String { recommendedModels.first ?? "" }
   var defaultBaseURL: String {
     switch self {
+    case .unselected: ""
     case .openai: "https://api.openai.com/v1"
-    case .anthropic: "https://api.anthropic.com"
+    case .anthropic: "https://api.anthropic.com/v1"
     case .deepseek: "https://api.deepseek.com"
     case .ollama: "http://localhost:11434/v1"
     case .lmStudio: "http://localhost:1234/v1"
@@ -52,13 +55,13 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     case .openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"]
     case .anthropic: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
     case .deepseek: ["deepseek-flash", "deepseek-chat"]
-    case .ollama, .lmStudio, .lemonade, .custom: []
+    case .unselected, .ollama, .lmStudio, .lemonade, .custom: []
     }
   }
   var usesEditableEndpoint: Bool {
     switch self {
     case .ollama, .lmStudio, .lemonade, .custom: true
-    case .openai, .anthropic, .deepseek: false
+    case .unselected, .openai, .anthropic, .deepseek: false
     }
   }
   var endpointDefaultsKey: String? {
@@ -67,16 +70,29 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     case .lmStudio: "lmStudioBaseURL"
     case .lemonade: "lemonadeBaseURL"
     case .custom: "customBaseURL"
-    case .openai, .anthropic, .deepseek: nil
+    case .unselected, .openai, .anthropic, .deepseek: nil
     }
   }
 
   func requiresAPIKey(at baseURL: String) -> Bool {
     switch self {
-    case .openai, .anthropic, .deepseek: return true
+    case .unselected, .openai, .anthropic, .deepseek: return true
     case .ollama, .lmStudio, .lemonade, .custom:
       return CustomEndpoint(baseURL)?.isLoopback != true
     }
+  }
+
+  /// The daemon appends `/messages` to the base URL it receives, and Anthropic
+  /// serves its API under `/v1`; a base without it yields HTTP 404. Normalize
+  /// once here: idempotent, never doubles an existing `/v1`, other providers
+  /// pass through untouched.
+  static func normalizedBaseURL(_ baseURL: String, for provider: ButlerProvider) -> String {
+    guard provider == .anthropic else { return baseURL }
+    var value = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    while value.hasSuffix("/") { value.removeLast() }
+    guard !value.isEmpty else { return ButlerProvider.anthropic.defaultBaseURL }
+    if value.hasSuffix("/v1") || value.contains("/v1/") { return value }
+    return value + "/v1"
   }
 }
 
@@ -135,17 +151,8 @@ final class AppSettings {
   var speakReplies: Bool {
     didSet { defaults.set(speakReplies, forKey: "speakReplies") }
   }
-  // Suggest local AI in a fresh setup without changing any stored provider.
-  var setupProvider: ButlerProvider {
-    if !onboardingCompleted && defaults.object(forKey: "provider") == nil && defaults.object(forKey: "model") == nil {
-      return .ollama
-    }
-    return provider
-  }
-  var effectiveModel: String {
-    let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? provider.defaultModel : trimmed
-  }
+  var setupProvider: ButlerProvider { provider }
+  var effectiveModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
   var effectiveBaseURL: String { baseURL(for: provider) }
   var requiresAPIKey: Bool { provider.requiresAPIKey(at: effectiveBaseURL) }
   var onboardingCompleted: Bool {
@@ -154,9 +161,9 @@ final class AppSettings {
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    let provider = defaults.string(forKey: "provider").flatMap(ButlerProvider.init(rawValue:)) ?? .openai
+    let provider = defaults.string(forKey: "provider").flatMap(ButlerProvider.init(rawValue:)) ?? .unselected
     self.provider = provider
-    model = defaults.string(forKey: "model") ?? provider.defaultModel
+    model = defaults.string(forKey: "model") ?? ""
     customBaseURL = defaults.string(forKey: "customBaseURL") ?? ButlerProvider.custom.defaultBaseURL
     ollamaBaseURL = defaults.string(forKey: "ollamaBaseURL") ?? ButlerProvider.ollama.defaultBaseURL
     lmStudioBaseURL = defaults.string(forKey: "lmStudioBaseURL") ?? ButlerProvider.lmStudio.defaultBaseURL
@@ -173,6 +180,7 @@ final class AppSettings {
     case .lemonade: lemonadeBaseURL
     case .custom: customBaseURL
     case .openai, .anthropic, .deepseek: provider.defaultBaseURL
+    case .unselected: ""
     }
   }
 
@@ -182,7 +190,7 @@ final class AppSettings {
     case .lmStudio: lmStudioBaseURL = value
     case .lemonade: lemonadeBaseURL = value
     case .custom: customBaseURL = value
-    case .openai, .anthropic, .deepseek: break
+    case .unselected, .openai, .anthropic, .deepseek: break
     }
   }
 
@@ -195,6 +203,7 @@ final class AppSettings {
   }
 
   func saveConfiguration(provider: ButlerProvider, model: String, endpoint: String, key: String) throws {
+    guard provider != .unselected else { throw SettingsError.missingProvider }
     let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
     let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
     if !key.isEmpty { AppLogger.registerSecrets(key) }
@@ -203,7 +212,7 @@ final class AppSettings {
     let saved = loadAPIKey(for: provider, endpoint: endpoint)
     guard AppLogger.scrubSecrets(model) == model, model.utf8.count <= 256,
           model.rangeOfCharacter(from: .controlCharacters) == nil else { throw SettingsError.invalidModel }
-    guard !provider.usesEditableEndpoint || !model.isEmpty else { throw SettingsError.missingModel }
+    guard !model.isEmpty else { throw SettingsError.missingModel }
     if !key.isEmpty { try saveAPIKey(key, for: provider, endpoint: endpoint) }
     else if provider.requiresAPIKey(at: endpoint), saved == nil { throw SettingsError.missingKey }
     if let parsed { setBaseURL(parsed.baseURL, for: provider) }
@@ -316,6 +325,7 @@ final class AppSettings {
 enum SettingsError: LocalizedError {
   case invalidKey
   case missingKey
+  case missingProvider
   case invalidEndpoint
   case invalidModel
   case missingModel
@@ -323,12 +333,13 @@ enum SettingsError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidKey: return "Enter an API key without spaces."
-    case .missingKey: return "Add an API key for this provider or endpoint."
+    case .invalidKey: return "API keys can't contain spaces or line breaks. Paste the key again."
+    case .missingKey: return "No API key saved for this provider or endpoint. Paste the key, then save."
+    case .missingProvider: return "No provider chosen. Pick a provider in Setup, then save."
     case .invalidEndpoint: return "Enter an HTTPS URL or a loopback HTTP URL without credentials, a query, or a fragment."
     case .invalidModel: return "Enter a model ID without secrets or control characters."
-    case .missingModel: return "Enter a model ID for this endpoint."
-    case .keychain(let status): return "Keychain returned error \(status)."
+    case .missingModel: return "No model chosen. Pick a model from the list, or enter a model ID."
+    case .keychain(let status): return "Keychain error \(status). Unlock Keychain Access, then try again."
     }
   }
 }
