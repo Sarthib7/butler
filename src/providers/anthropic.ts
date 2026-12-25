@@ -1,7 +1,13 @@
 import type { JsonObject } from "../core/canonical.js";
-import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ProviderConfig } from "./types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ContentPart, ProviderConfig } from "./types.js";
 
 type AnthropicMessage = { role: "user" | "assistant"; content: string | Array<Record<string, unknown>> };
+
+function anthropicBlocks(content: ContentPart[]): Array<Record<string, unknown>> {
+  return content.map((part): Record<string, unknown> => part.type === "text"
+    ? { type: "text", text: part.text }
+    : { type: "image", source: { type: "base64", media_type: part.mediaType, data: part.data } });
+}
 
 function anthropicMessages(messages: ChatMessage[]): { system?: string; messages: AnthropicMessage[] } {
   const systemParts: string[] = [];
@@ -16,9 +22,14 @@ function anthropicMessages(messages: ChatMessage[]): { system?: string; messages
     if (message.role === "system") {
       systemParts.push(message.content);
     } else if (message.role === "user") {
-      pushUserBlock({ type: "text", text: message.content });
+      if (typeof message.content === "string") pushUserBlock({ type: "text", text: message.content });
+      else for (const block of anthropicBlocks(message.content)) pushUserBlock(block);
     } else if (message.role === "tool") {
-      pushUserBlock({ type: "tool_result", tool_use_id: message.toolCallId, content: message.content });
+      pushUserBlock({
+        type: "tool_result",
+        tool_use_id: message.toolCallId,
+        content: typeof message.content === "string" ? message.content : anthropicBlocks(message.content),
+      });
     } else if (message.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
       if (message.content) blocks.push({ type: "text", text: message.content });

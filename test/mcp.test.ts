@@ -204,7 +204,7 @@ test("AgentRunner advertises selected MCP tools and resolves their provider name
       if (calls === 1) {
         return { content: "", toolCalls: [{ id: "read", name: "mcp__demo__read_item", args: { query: "read it" } }] };
       }
-      assert.match(request.messages.at(-1)?.content ?? "", /Retrieved a fixture item/);
+      assert.match(String(request.messages.at(-1)?.content ?? ""), /Retrieved a fixture item/);
       return { content: "Read complete.", toolCalls: [] };
     },
   };

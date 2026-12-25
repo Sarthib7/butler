@@ -1,5 +1,12 @@
 import type { JsonObject } from "../core/canonical.js";
-import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ProviderConfig } from "./types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ContentPart, ProviderConfig } from "./types.js";
+
+function openAiContent(content: string | ContentPart[]): string | Array<Record<string, unknown>> {
+  if (typeof content === "string") return content;
+  return content.map((part): Record<string, unknown> => part.type === "text"
+    ? { type: "text", text: part.text }
+    : { type: "image_url", image_url: { url: `data:${part.mediaType};base64,${part.data}` } });
+}
 
 function openAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
@@ -19,9 +26,9 @@ function openAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>>
       };
     }
     if (message.role === "tool") {
-      return { role: "tool", tool_call_id: message.toolCallId, content: message.content };
+      return { role: "tool", tool_call_id: message.toolCallId, content: openAiContent(message.content) };
     }
-    return { role: message.role, content: message.content };
+    return { role: message.role, content: openAiContent(message.content) };
   });
 }
 
