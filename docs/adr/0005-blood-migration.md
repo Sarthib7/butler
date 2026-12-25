@@ -13,7 +13,7 @@ Migrate in three stages, each gated on evidence, not calendar:
 ## Gates for daemon cutover (stage 2 → product)
 
 - Toolchain: Blood pins a release with a back-compat policy change (any 0.x→0.y without ~21 breaking items/3 days) OR the project accepts a pinned-toolchain freeze with quarterly upgrades.
-- TLS: `pkg/tls` audited, or x509-limbo false-accepts closed, or provider calls fronted by a local terminator. Cloud providers (DeepSeek/Anthropic HTTPS) are the exposure; loopback-only local models need no TLS and are unblocked.
+- TLS (decided 2026-12-25, BL-09/#61): local-first. The Blood daemon targets loopback providers (Ollama, LM Studio, Nativ/mlx-vlm) over plain HTTP — no TLS exposure. Cloud-provider support stays on the TypeScript daemon until `pkg/tls` is audited or the x509-limbo false-accepts close; a local TLS terminator is the fallback option if cloud-on-Blood becomes urgent.
 - Server resilience: handler-trap-kills-process mitigated (supervisor restart with transcript resume — the hash chain already supports replay).
 - Parity: full TS suite green against the Blood daemon; tap-compare harness on recorded transcripts.
 
@@ -49,3 +49,4 @@ Ordering consequence: the daemon-side live-screen slice (language-agnostic NDJSO
 - Stage 1 exit: butler-ax parity suite (existing `test/butler-ax-motion.swift` + AX checks green against the Blood binary); capture benchmark: p50 frame latency and CPU vs Swift reference.
 - Stage 2 exit: tap-compare Blood vs TS daemon over recorded transcripts + full suite; soak 1 h with SSE fan-out.
 - Reference doc `docs/research/blood.md` re-verified against the pinned toolchain each upgrade.
+- Decision log: 2026-12-25 stage 1 merged (#69-#83, issues #53-#60, #76); BL-09 resolved local-first; stage 2 held pending user test of feat/blood-native.
