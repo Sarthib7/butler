@@ -12,6 +12,21 @@ mkdir -p "$TMPDIR"
 echo "== 1. butler-native protocol check (no Accessibility needed for this) =="
 printf '{"cmd":"position"}\n' | /tmp/butler-native 2>&1 | head -2 || echo "(expected: either JSON position, or permission error JSON — both prove the binary runs)"
 
+echo "== 1b. port ownership guard (4777) =="
+if ! command -v lsof >/dev/null 2>&1; then
+  echo "(lsof not available — skipping port check; if the daemon below prints no token, see the hint there)"
+else
+  LISTENER=$(lsof -nP -iTCP:4777 -sTCP:LISTEN 2>/dev/null || true)
+  if [ -n "$LISTENER" ]; then
+    echo "Port 4777 is already in use — most likely the installed Butler app's own engine is listening there."
+    printf '%s\n' "$LISTENER"
+    echo "Running listener's health version: $(curl -s -m 3 http://127.0.0.1:4777/health || echo '(no response)')"
+    echo "This smoke test would just collide with it. Quit Butler (menu bar icon > Quit) and re-run this script,"
+    echo "or simply use the installed app instead of running from source."
+    exit 0
+  fi
+fi
+
 echo "== 2. start daemon with BUTLER_NATIVE =="
 BUTLER_NATIVE=/tmp/butler-native node dist/cli.js serve >/tmp/butler-smoke.log 2>&1 &
 DAEMON=$!
@@ -21,7 +36,10 @@ for i in $(seq 1 40); do
   [ -n "${TOKEN:-}" ] && break
   sleep 0.5
 done
-if [ -z "${TOKEN:-}" ]; then echo "daemon did not print a token; log:"; cat /tmp/butler-smoke.log; exit 1; fi
+if [ -z "${TOKEN:-}" ]; then
+  echo "hint: the most common cause is a port conflict on 127.0.0.1:4777 (see the port ownership guard above)."
+  echo "daemon did not print a token; log:"; cat /tmp/butler-smoke.log; exit 1
+fi
 
 echo "== 3. provider state =="
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4777/v1/provider | head -c 400; echo
