@@ -23,6 +23,20 @@ Migrate in three stages, each gated on evidence, not calendar:
 - TLS/crypto explicitly "not for production" upstream (`.github/SECURITY.md:3,31`); the daemon is the only component that needs them.
 - The native layer is the compute-bound, process-churn-heavy part — exactly where Blood wins today (resident binary, SIMD + HW SHA at `apple-m1` baseline, arena ownership, no JXA spawn per click).
 
+## Speed budgets (user directive 2026-12-25: reasoning-backed speed)
+
+Language choice serves latency, not identity. Budgets, measured at each stage exit:
+
+| Path | Budget | Mechanism |
+|---|---|---|
+| Screen → daemon memory | ≤500 ms | resident capture loop, NDJSON push, no fs round-trips |
+| Daemon → model-visible frame | ≤1 ms | O(1) hot-ring `latest()`, in-memory base64, dedup skip |
+| Model step tokens | ≤1.2k/frame | JPEG ≤1280w q70, ≤3-frame window, unchanged-frame skip |
+| Action dispatch (stage 1) | ≤10 ms | resident Blood binary, direct CGEvent FFI — replaces ~100-300 ms spawn-per-action |
+| UI reaction (S5) | ≤100 ms | SSE push replaces 350 ms polling |
+
+Ordering consequence: the daemon-side live-screen slice (language-agnostic NDJSON consumer) ships first with a Swift interim capture binary; Blood stage 1 then replaces the binary for the action-latency win without touching the daemon.
+
 ## Consequences
 
 - Butler ships zero-dep TS daemon + Blood native binaries (macOS 15+ arm64); Windows helpers stay C#/PowerShell until Blood Windows exits experimental.
