@@ -206,18 +206,54 @@ private struct RecessedField<Content: View>: View {
   }
 }
 
+private struct SetupStepHeader: View {
+  let number: Int
+  let title: String
+  let done: Bool
+  var note: String? = nil
+
+  var body: some View {
+    HStack(spacing: 7) {
+      Text("\(number)")
+        .font(.system(size: 10, weight: .bold, design: .rounded))
+        .foregroundStyle(done ? ButlerGlass.emerald : ButlerGlass.muted)
+        .frame(width: 18, height: 18)
+        .background((done ? ButlerGlass.emerald : Color.white).opacity(0.10), in: Circle())
+        .accessibilityHidden(true)
+      Text(title).font(.system(size: 12, weight: .semibold))
+      if let note {
+        Text(note).font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
+      }
+      Spacer(minLength: 4)
+      if done {
+        Image(systemName: "checkmark.circle.fill")
+          .font(.system(size: 12))
+          .foregroundStyle(ButlerGlass.emerald)
+          .accessibilityLabel("Complete")
+      }
+    }
+  }
+}
+
 private struct SetupProvider: View {
   @Binding var provider: ButlerProvider
   @Binding var key: String
   @Binding var model: String
   @Binding var endpoint: String
+  let gate: SetupGate
   let saved: Bool
   let models: [ModelDiscovery.DiscoveredModel]
   let modelsLoading: Bool
   let modelError: String?
+  let detected: [ButlerLocalServer]
+  let detecting: Bool
+  let detectionError: String?
+  let engineSources: ButlerPowerSources?
   let clearKey: () -> Void
   let refreshModels: () -> Void
   let selectModel: (String) -> Void
+  let detect: () -> Void
+  let selectServer: (ButlerLocalServer) -> Void
   @State private var showKey = false
 
   private var endpointHint: String {
@@ -230,10 +266,20 @@ private struct SetupProvider: View {
     }
   }
 
+  private var keyStep: Int { provider.usesEditableEndpoint ? 3 : 2 }
+  private var modelStep: Int { provider.usesEditableEndpoint ? 4 : 3 }
+
+  private func isSelected(_ server: ButlerLocalServer) -> Bool {
+    provider == SetupLocalServers.provider(for: server.baseUrl)
+      && CustomEndpoint(endpoint)?.origin == CustomEndpoint(server.baseUrl)?.origin
+  }
+
   var body: some View {
     GlassCard {
-      VStack(alignment: .leading, spacing: 10) {
-        Label("Choose where your AI runs", systemImage: "desktopcomputer").font(.system(size: 13, weight: .semibold))
+      VStack(alignment: .leading, spacing: 12) {
+        Label("Set up your AI — complete every step", systemImage: "desktopcomputer").font(.system(size: 13, weight: .semibold))
+
+        SetupStepHeader(number: 1, title: "Provider", done: gate.providerChosen)
         GlassSegments(values: [ButlerProvider.ollama, .lmStudio, .lemonade, .openai, .anthropic, .deepseek, .custom], selection: $provider, title: \.displayName)
           .accessibilityLabel("Provider")
         if provider.usesEditableEndpoint && CustomEndpoint(endpoint)?.isLoopback == true {
@@ -243,7 +289,88 @@ private struct SetupProvider: View {
           Text("An online provider can receive your request and app content. For local AI, choose Ollama, LM Studio, or Lemonade with a downloaded model.")
             .foregroundStyle(ButlerGlass.amber)
         }
+        VStack(alignment: .leading, spacing: 6) {
+          Button(action: detect) {
+            HStack(spacing: 5) {
+              if detecting {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 10, weight: .semibold))
+              }
+              Text(detecting ? "Detecting…" : "Detect local servers").font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(ButlerGlass.cyan)
+          }
+          .buttonStyle(.plain)
+          .disabled(detecting)
+          .accessibilityLabel("Detect local servers")
+          Text("Read-only check of this Mac. Picking a server fills Setup; nothing starts or switches until you Save & Start.")
+            .font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
+          if detecting {
+            HStack(spacing: 6) {
+              ProgressView().controlSize(.small)
+              Text("Checking Ollama, LM Studio, and Nativ…").font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
+            }
+          }
+          if let detectionError {
+            Text(detectionError)
+              .font(.system(size: 10)).foregroundStyle(ButlerGlass.rose)
+              .lineLimit(3).textSelection(.enabled)
+          }
+          if !detected.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+              ForEach(detected) { server in
+                Button {
+                  selectServer(server)
+                } label: {
+                  HStack(spacing: 6) {
+                    Image(systemName: isSelected(server) ? "checkmark" : "circle")
+                      .font(.system(size: 8.5, weight: .bold))
+                    VStack(alignment: .leading, spacing: 1) {
+                      Text(server.name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                      Text(server.baseUrl).font(.system(size: 9, design: .monospaced)).foregroundStyle(ButlerGlass.muted).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    GlassPill(title: server.modelCount == 1 ? "1 model" : "\(server.modelCount) models", color: ButlerGlass.cyan)
+                  }
+                  .foregroundStyle(isSelected(server) ? ButlerGlass.cyan : Color.white.opacity(0.85))
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Use \(server.name) at \(server.baseUrl)")
+                .accessibilityAddTraits(isSelected(server) ? .isSelected : [])
+              }
+            }
+            .padding(8)
+            .background(ButlerGlass.inset, in: RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(ButlerGlass.border, lineWidth: 1).allowsHitTesting(false) }
+          }
+          if let engineSources {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Engine power sources (read-only)").font(.system(size: 10, weight: .semibold)).foregroundStyle(ButlerGlass.muted)
+              ForEach(engineSources.sources) { source in
+                HStack(spacing: 6) {
+                  Text(source.label).font(.system(size: 10)).lineLimit(1)
+                  Spacer(minLength: 4)
+                  if source.local {
+                    GlassPill(title: "local · no key", color: ButlerGlass.cyan)
+                  } else if source.keyFound {
+                    GlassPill(title: "key ready", color: ButlerGlass.emerald, icon: "checkmark")
+                  } else {
+                    GlassPill(title: "needs \(source.apiKeyEnv ?? "key")", color: ButlerGlass.amber)
+                  }
+                }
+              }
+              if let current = engineSources.current {
+                Text("Engine is using \(current.model).").font(.system(size: 9)).foregroundStyle(ButlerGlass.muted).lineLimit(1)
+              }
+            }
+          }
+        }
+
         if provider.usesEditableEndpoint {
+          SetupStepHeader(number: 2, title: "Endpoint", done: gate.providerChosen && gate.endpointReady)
           VStack(alignment: .leading, spacing: 5) {
             Text("Endpoint URL").foregroundStyle(ButlerGlass.muted)
             RecessedField(icon: "link") {
@@ -255,9 +382,47 @@ private struct SetupProvider: View {
               .lineLimit(2)
           }
         }
+
+        SetupStepHeader(number: keyStep, title: "API key", done: gate.keyReady, note: gate.keyRequired ? nil : "optional for this endpoint")
+        RecessedField(icon: "key") {
+          let hint = provider.requiresAPIKey(at: endpoint) ? "Paste API key" : "API key (optional for this endpoint)"
+          Group {
+            if showKey { TextField(hint, text: $key) }
+            else { SecureField(hint, text: $key) }
+          }
+          .accessibilityLabel("API key")
+          .privacySensitive()
+          Button("Paste") {
+            if let pasted = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !pasted.isEmpty {
+              key = pasted
+            }
+          }
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(ButlerGlass.cyan)
+          .buttonStyle(.plain)
+          .accessibilityLabel("Paste API key from clipboard")
+          Button {
+            showKey.toggle()
+          } label: {
+            Image(systemName: showKey ? "eye.slash" : "eye")
+              .foregroundStyle(ButlerGlass.muted)
+          }
+          .buttonStyle(.plain)
+          .disabled(key.isEmpty)
+          .accessibilityLabel(showKey ? "Hide API key" : "Show API key")
+        }
+        if saved {
+          HStack {
+            GlassPill(title: "Saved in Keychain", color: ButlerGlass.emerald, icon: "lock.fill")
+            Spacer()
+            Button("Clear", action: clearKey).buttonStyle(GlassButtonStyle())
+          }
+        }
+
+        SetupStepHeader(number: modelStep, title: "Model", done: gate.modelChosen)
         VStack(alignment: .leading, spacing: 5) {
           HStack(spacing: 8) {
-            Text("Model").foregroundStyle(ButlerGlass.muted)
             Spacer()
             Button(action: refreshModels) {
               HStack(spacing: 5) {
@@ -334,41 +499,6 @@ private struct SetupProvider: View {
           if model.isEmpty {
             Text("Choose a model above, or type a model ID. Nothing is selected by default.")
               .font(.system(size: 10)).foregroundStyle(ButlerGlass.muted)
-          }
-        }
-        RecessedField(icon: "key") {
-          let hint = provider.requiresAPIKey(at: endpoint) ? "Paste API key" : "API key (optional for this endpoint)"
-          Group {
-            if showKey { TextField(hint, text: $key) }
-            else { SecureField(hint, text: $key) }
-          }
-          .accessibilityLabel("API key")
-          .privacySensitive()
-          Button("Paste") {
-            if let pasted = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !pasted.isEmpty {
-              key = pasted
-            }
-          }
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(ButlerGlass.cyan)
-          .buttonStyle(.plain)
-          .accessibilityLabel("Paste API key from clipboard")
-          Button {
-            showKey.toggle()
-          } label: {
-            Image(systemName: showKey ? "eye.slash" : "eye")
-              .foregroundStyle(ButlerGlass.muted)
-          }
-          .buttonStyle(.plain)
-          .disabled(key.isEmpty)
-          .accessibilityLabel(showKey ? "Hide API key" : "Show API key")
-        }
-        if saved {
-          HStack {
-            GlassPill(title: "Saved in Keychain", color: ButlerGlass.emerald, icon: "lock.fill")
-            Spacer()
-            Button("Clear", action: clearKey).buttonStyle(GlassButtonStyle())
           }
         }
       }
@@ -495,6 +625,10 @@ private struct OnboardingForm: View {
   @State private var modelsLoading = false
   @State private var modelError: String?
   @State private var refreshDebounce: Task<Void, Never>?
+  @State private var detectedServers: [ButlerLocalServer] = []
+  @State private var detecting = false
+  @State private var detectionError: String?
+  @State private var engineSources: ButlerPowerSources?
 
   init(settings: AppSettings, daemon: DaemonManager, speaker: VoiceSpeaker,
        permissionsChanged: @escaping () -> Void, openDiagnostics: @escaping () -> Void,
@@ -515,33 +649,52 @@ private struct OnboardingForm: View {
     provider.usesEditableEndpoint ? "\(provider.rawValue):\(CustomEndpoint(endpoint)?.origin ?? "")" : provider.rawValue
   }
 
-  private var canSave: Bool {
-    let draft = (models[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !draft.isEmpty else { return false }
-    return saved || !key.isEmpty || !provider.requiresAPIKey(at: endpoint)
+  private var gate: SetupGate {
+    SetupGate(provider: provider, endpoint: endpoint, model: models[provider] ?? "",
+              keyEntered: !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              keySaved: saved)
   }
 
-  private var saveHint: String? {
-    let draft = (models[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if draft.isEmpty { return "Choose a model from the list, or enter a model ID, to save." }
-    if !saved && key.isEmpty && provider.requiresAPIKey(at: endpoint) {
-      return "Paste an API key for \(provider.displayName) to save."
-    }
-    return nil
-  }
+  private var canSave: Bool { gate.canSave }
+
+  private var saveHint: String? { gate.hint }
 
   var body: some View {
     let running = started && (daemon.status == .running(external: false) || daemon.status == .running(external: true))
     let model = Binding(get: { models[provider] ?? "" }, set: { models[provider] = $0 })
+    // User edits reset dependent fields; programmatic detection selection (selectServer)
+    // writes state directly so it can fill provider + endpoint without clobbering them.
+    let providerChoice = Binding(get: { provider }, set: { next in
+      guard next != provider else { return }
+      provider = next
+      key = ""
+      endpoint = settings.baseURL(for: next)
+      modelsFound = []
+      modelError = nil
+      discardResult()
+    })
+    let endpointEdit = Binding(get: { endpoint }, set: { next in
+      guard next != endpoint else { return }
+      endpoint = next
+      modelsFound = []
+      modelError = nil
+      discardResult()
+      scheduleModelRefresh()
+    })
     VStack(spacing: 13) {
       SetupHeader(status: daemon.status).padding(.horizontal, 24)
       ScrollView {
         VStack(spacing: 11) {
-          SetupProvider(provider: $provider, key: $key, model: model, endpoint: $endpoint, saved: saved,
+          SetupProvider(provider: providerChoice, key: $key, model: model, endpoint: endpointEdit,
+                        gate: gate, saved: saved,
                         models: modelsFound, modelsLoading: modelsLoading, modelError: modelError,
+                        detected: detectedServers, detecting: detecting, detectionError: detectionError,
+                        engineSources: engineSources,
                         clearKey: { confirmClear = true },
                         refreshModels: { Task { await refreshModels() } },
-                        selectModel: { models[provider] = $0 })
+                        selectModel: { models[provider] = $0 },
+                        detect: { Task { await detectLocalServers() } },
+                        selectServer: { selectServer($0) })
             .disabled(daemon.status == .starting)
           SetupPermissions(granted: granted, refresh: refreshPermissions)
           SetupVoice(settings: settings, speaker: speaker)
@@ -570,13 +723,6 @@ private struct OnboardingForm: View {
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
       }
     }
-    .onChange(of: provider) {
-      key = ""
-      endpoint = settings.baseURL(for: provider)
-      modelsFound = []
-      modelError = nil
-      discardResult()
-    }
     .onChange(of: credentialScope, initial: true) { previous, current in
       if previous != current { key = "" }
       saved = settings.hasAPIKey(for: provider, endpoint: endpoint)
@@ -589,12 +735,6 @@ private struct OnboardingForm: View {
       scheduleModelRefresh()
     }
     .onChange(of: models) { discardResult() }
-    .onChange(of: endpoint) {
-      modelsFound = []
-      modelError = nil
-      discardResult()
-      scheduleModelRefresh()
-    }
     .confirmationDialog("Clear the saved \(provider.displayName) key?", isPresented: $confirmClear, titleVisibility: .visible) {
       Button("Clear Key", role: .destructive) {
         do {
@@ -666,6 +806,48 @@ private struct OnboardingForm: View {
       guard provider == providerAtStart, endpoint == endpointAtStart, key == keyAtStart else { return }
       modelsFound = []
       modelError = AppLogger.scrubSecrets(error.localizedDescription)
+    }
+  }
+
+  /// Fill provider + endpoint from a detected server and offer its models. Never selects a
+  /// model and never starts or switches the engine — the explicit gate still applies.
+  private func selectServer(_ server: ButlerLocalServer) {
+    let choice = SetupLocalServers.provider(for: server.baseUrl)
+    if provider != choice { provider = choice }
+    endpoint = server.baseUrl
+    modelsFound = server.models.map { ModelDiscovery.DiscoveredModel(id: $0, displayName: nil) }
+    modelError = nil
+    discardResult()
+    scheduleModelRefresh()
+  }
+
+  /// User-triggered, read-only detection. Prefers the running engine's reports; on first run
+  /// (engine not started) probes this Mac directly. Bounded, no retries, never blocks the UI.
+  private func detectLocalServers() async {
+    guard !detecting else { return }
+    detecting = true
+    detectionError = nil
+    defer { detecting = false }
+    let emptyMessage = "No local servers responded. Start Ollama, LM Studio, or Nativ on this Mac, then detect again."
+    if case .running = daemon.status {
+      let client = daemon.makeClient()
+      async let servers = client.localProviders()
+      async let sources = client.powerSources()
+      do {
+        let found = try await servers
+        engineSources = try? await sources
+        detectedServers = found
+        if found.isEmpty { detectionError = emptyMessage }
+      } catch {
+        _ = try? await sources
+        detectedServers = []
+        engineSources = nil
+        detectionError = (error as? ButlerClientError)?.userLine ?? AppLogger.scrubSecrets(error.localizedDescription)
+      }
+    } else {
+      engineSources = nil
+      detectedServers = await SetupLocalServers.probeDirectly()
+      if detectedServers.isEmpty { detectionError = emptyMessage }
     }
   }
 

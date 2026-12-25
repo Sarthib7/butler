@@ -310,6 +310,19 @@ final class ButlerClient: Sendable {
     return try JSONDecoder().decode(ToolsEnvelope.self, from: data).tools
   }
 
+  // Read-only detection for Setup: the daemon reports what it found on this machine, so
+  // these calls never mutate state. They ride the default interactive timeout and are
+  // deliberately not retried — a stale reading is refreshed by the next Setup pass.
+  func localProviders() async throws -> [ButlerLocalServer] {
+    let data = try await request(path: "/v1/local-providers")
+    return try SetupLocalServers.parseServers(data)
+  }
+
+  func powerSources() async throws -> ButlerPowerSources {
+    let data = try await request(path: "/v1/power-sources")
+    return try SetupLocalServers.parsePowerSources(data)
+  }
+
   func authority() async throws -> ButlerAuthority {
     let data = try await request(path: "/v1/authority")
     return try JSONDecoder().decode(AuthorityEnvelope.self, from: data).authority
