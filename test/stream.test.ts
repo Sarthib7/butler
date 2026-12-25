@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { ScreenStream, assertTranscriptSafe, frameLabel, frameRefEvent, screenStreamTool, streamBinary } from "../src/runtime/stream.js";
 
 const SETTINGS = { fps: 2, maxWidth: 1280, quality: 0.7, maxAgeMs: 5_000 };
@@ -97,8 +96,10 @@ test("a failing child clears the ring, records one error, and latest() goes null
 test("an invalid helper override falls back, and a missing default records an error instead of throwing", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "butler-stream-missing-"));
   const old = process.env.BUTLER_STREAM_BIN;
+  const oldAx = process.env.BUTLER_AX_BIN;
   try {
     process.env.BUTLER_STREAM_BIN = path.join(root, "not-built");
+    process.env.BUTLER_AX_BIN = path.join(root, "missing-butler-ax");
     const stream = new ScreenStream(SETTINGS, { cwd: root });
     await stream.start();
     assert.equal(stream.latest(), null);
@@ -108,6 +109,7 @@ test("an invalid helper override falls back, and a missing default records an er
     await stream.stop();
   } finally {
     if (old === undefined) delete process.env.BUTLER_STREAM_BIN; else process.env.BUTLER_STREAM_BIN = old;
+    if (oldAx === undefined) delete process.env.BUTLER_AX_BIN; else process.env.BUTLER_AX_BIN = oldAx;
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -220,6 +222,7 @@ test("a single oversized line fails the stream before it is parsed", async () =>
 test("invalid BUTLER_STREAM_BIN values fall back to the default helper with a one-time stderr warning", () => {
   const root = mkdtempSync(path.join(tmpdir(), "butler-stream-bin-"));
   const old = process.env.BUTLER_STREAM_BIN;
+  const oldAx = process.env.BUTLER_AX_BIN;
   const writes: string[] = [];
   const originalWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown) => {
@@ -227,8 +230,9 @@ test("invalid BUTLER_STREAM_BIN values fall back to the default helper with a on
     return true;
   }) as typeof process.stderr.write;
   try {
-    // Same relative layout as stream.ts resolves from src/runtime: the compiled helper root.
-    const fallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../macos/ButlerAX/butler-ax");
+    // Per-test default helper path via the shared BUTLER_AX_BIN override; keeps the test off the real install tree.
+    const fallback = path.join(root, "default-butler-ax");
+    process.env.BUTLER_AX_BIN = fallback;
     const noExec = path.join(root, "no-exec");
     writeFileSync(noExec, "not executable");
     chmodSync(noExec, 0o644);
@@ -250,6 +254,7 @@ test("invalid BUTLER_STREAM_BIN values fall back to the default helper with a on
   } finally {
     process.stderr.write = originalWrite;
     if (old === undefined) delete process.env.BUTLER_STREAM_BIN; else process.env.BUTLER_STREAM_BIN = old;
+    if (oldAx === undefined) delete process.env.BUTLER_AX_BIN; else process.env.BUTLER_AX_BIN = oldAx;
     rmSync(root, { recursive: true, force: true });
   }
 });

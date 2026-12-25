@@ -90,9 +90,16 @@ export function frameRefEvent(frame: StreamFrame): Event {
 
 const streamBinaryWarnings = new Set<string>();
 
-/** Mirrors the butler-ax resolution in tools/desktop.ts: BUTLER_STREAM_BIN only when it is an absolute existing executable file; invalid values fail closed to the default helper with a one-time stderr warning. */
+/**
+ * Mirrors the butler-ax resolution in tools/desktop.ts: BUTLER_STREAM_BIN only when it is an absolute existing
+ * executable file; invalid values fail closed to the default helper with a one-time stderr warning. That default
+ * fallback honors BUTLER_AX_BIN (shared with tools/desktop.ts), falling back to the bundled butler-ax path.
+ */
 export function streamBinary(): string {
-  const fallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
+  const axOverride = process.env.BUTLER_AX_BIN;
+  const fallback = typeof axOverride === "string" && axOverride !== ""
+    ? axOverride
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
   const requested = typeof process.env.BUTLER_STREAM_BIN === "string" ? process.env.BUTLER_STREAM_BIN.trim() : "";
   if (!requested) return fallback;
   let reason: string | undefined;

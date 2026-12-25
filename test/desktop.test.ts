@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { desktopMousePositionTool, desktopScreenshotTool, MacDesktopDriver } from "../src/tools/desktop.js";
 import { serializeMousePoints } from "../src/tools/desktop-driver.js";
@@ -121,11 +120,6 @@ function captureStderr(t: { mock: { method(object: unknown, name: string, fn: un
   return lines;
 }
 
-/** Mirrors butlerAxBinary()'s resolution from src/tools/desktop.ts so the fixture lands where the tool looks. */
-function butlerAxHelperPath(): string {
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/tools", "../../macos/ButlerAX/butler-ax");
-}
-
 function axFixtureScript(record: string): string {
   return [
     "#!/bin/sh",
@@ -141,21 +135,17 @@ function axFixtureScript(record: string): string {
   ].join("\n");
 }
 
-/** Installs a recording butler-ax fixture at the exact path butlerAxBinary() resolves; restores any prior file afterwards. */
+/** Installs a recording butler-ax fixture at a per-test path inside dir and points BUTLER_AX_BIN at it; restores the env afterwards. Never touches the real shared helper path. */
 function installAxFixture(t: { after(fn: () => void): void }, dir: string): { script: string; record: string } {
   const record = path.join(dir, "ax-argv.log");
-  const script = butlerAxHelperPath();
-  const backup = existsSync(script) ? { content: readFileSync(script), mode: statSync(script).mode } : undefined;
-  mkdirSync(path.dirname(script), { recursive: true });
+  const script = path.join(dir, "butler-ax-fixture");
   writeFileSync(script, axFixtureScript(record));
   chmodSync(script, 0o755);
+  const old = process.env.BUTLER_AX_BIN;
+  process.env.BUTLER_AX_BIN = script;
   t.after(() => {
-    if (backup) {
-      writeFileSync(script, backup.content);
-      chmodSync(script, backup.mode);
-    } else {
-      rmSync(script, { force: true });
-    }
+    if (old === undefined) delete process.env.BUTLER_AX_BIN;
+    else process.env.BUTLER_AX_BIN = old;
   });
   return { script, record };
 }
