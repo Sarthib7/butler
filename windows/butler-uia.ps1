@@ -394,13 +394,21 @@ try {
             Write-Json $result
         }
         'press' {
+            if ($arguments.Count -lt 5) { throw 'press requires the snapshot app, role, and label' }
             if ($arguments[0] -cnotmatch '^@e[1-9][0-9]*$') { throw 'invalid element ref' }
             $index = [int]::Parse($arguments[0].Substring(2))
             if ($index -gt 80) { throw 'element ref not found' }
-            $duration = if ($arguments.Count -gt 1) { [int]$arguments[1] } else { 200 }
+            $duration = [int]$arguments[1]
+            $expectedApp = [string]$arguments[2]
+            $expectedRole = [string]$arguments[3]
+            $expectedLabel = [string]$arguments[4]
+            if ($app -cne $expectedApp) { throw 'foreground app changed since the snapshot' }
             $elements = @(Get-InteractiveElements $root $index)
             if ($elements.Count -lt $index) { throw 'element ref not found' }
             $target = $elements[$index - 1]
+            if ($target.data.role -cne $expectedRole -or $target.data.label -cne $expectedLabel) {
+                throw 'element ref no longer matches the snapshot role and label'
+            }
             $movement = Move-Cursor $target.data.x $target.data.y $duration
             Confirm-CursorPosition $movement $target.data.x $target.data.y
             if ([ButlerWin32]::GetForegroundWindow() -ne $window -or $target.element.Current.IsOffscreen) {
