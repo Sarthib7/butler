@@ -101,24 +101,30 @@ test("Anthropic provider converts assistant tool_use and tool_result blocks", as
   assert.equal((messages.at(-1)?.content as Array<Record<string, unknown>>)[0]?.type, "tool_result");
 });
 
-test("provider errors redact an echoed API key before truncating the response", async (t) => {
+test("provider errors redact an echoed API key and never leak it in message or hint", async (t) => {
   const apiKeyEnv = "BUTLER_TEST_ECHOED_KEY";
   const apiKey = "fixture-private-provider-key";
   process.env[apiKeyEnv] = apiKey;
   t.after(() => { delete process.env[apiKeyEnv]; });
   const config = { baseUrl: "http://local/v1", model: "m", apiKeyEnv };
-  await withFetch(async () => new Response("x".repeat(775) + " denied " + apiKey, { status: 401 }), async () => {
-    for (const provider of [
-      new OpenAiCompatibleProvider({ ...config, type: "openai-compatible" }),
-      new AnthropicProvider({ ...config, type: "anthropic" }),
-    ]) {
-      await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error) => {
-        assert.match(error.message, /401: .*denied \[REDACTED\]/);
-        assert.doesNotMatch(error.message, /fixture-private/);
-        return true;
-      });
-    }
-  });
+  for (const body of ["denied " + apiKey, "x".repeat(2000) + " denied " + apiKey]) {
+    await withFetch(async () => new Response(body, { status: 401 }), async () => {
+      for (const provider of [
+        new OpenAiCompatibleProvider({ ...config, type: "openai-compatible" }),
+        new AnthropicProvider({ ...config, type: "anthropic" }),
+      ]) {
+        await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error & { code?: string; hint?: string }) => {
+          assert.equal(error.code, "provider_auth");
+          assert.doesNotMatch(error.message, /fixture-private/);
+          assert.doesNotMatch(error.hint ?? "", /fixture-private/);
+          assert.ok(error.hint && error.hint.length > 0);
+          if (body.length < 300) assert.match(error.message, /denied \[REDACTED\]/);
+          else assert.ok(error.message.length < 400, "detail must stay bounded");
+          return true;
+        });
+      }
+    });
+  }
 });
 
 test("Anthropic provider refuses HTTP redirects so x-api-key cannot leak", async (t) => {
@@ -333,4 +339,101 @@ test("BUTLER_PROVIDER=nativ without BUTLER_MODEL fails no_model instead of subst
     assert.equal(error.code, "no_model");
     return true;
   });
+});
+
+test("provider HTTP failures get distinct codes and actionable hints (401/403/404/429/5xx)", async (t) => {
+  const apiKeyEnv = "BUTLER_TEST_CLASSIFY_KEY";
+  process.env[apiKeyEnv] = "fixture-classify-key";
+  t.after(() => { delete process.env[apiKeyEnv]; });
+  const cases = [
+    { status: 401, code: "provider_auth" },
+    { status: 403, code: "provider_auth" },
+    { status: 404, code: "provider_endpoint" },
+    { status: 429, code: "provider_rate_limited" },
+    { status: 503, code: "provider_outage" },
+  ];
+  for (const kind of ["openai-compatible", "anthropic"] as const) {
+    for (const { status, code } of cases) {
+      await withFetch(async () => new Response("upstream detail", { status }), async () => {
+        const config = { type: kind, baseUrl: "http://local/v1", model: "m", apiKeyEnv } as const;
+        const provider = kind === "anthropic" ? new AnthropicProvider(config) : new OpenAiCompatibleProvider(config);
+        await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error & { code?: string; hint?: string; status?: number }) => {
+          assert.equal(error.code, code, `${kind} HTTP ${status}`);
+          assert.ok(typeof error.hint === "string" && error.hint.length > 0, `${kind} HTTP ${status} needs a hint`);
+          assert.equal(error.status, 502);
+          if (status === 404 && kind === "anthropic") assert.match(error.hint, /\/v1/, "Anthropic 404 must name the /v1 requirement");
+          if (status === 401 || status === 403) assert.match(error.hint, new RegExp(apiKeyEnv));
+          return true;
+        });
+      });
+    }
+  }
+});
+
+test("401, 404 and timeout are distinguishable by code; timeouts stay bounded and leak no raw fetch text", async () => {
+  const codes = new Set<string>();
+  const scenarios: Array<{ status?: number; failure?: Error; code: string }> = [
+    { status: 401, code: "provider_auth" },
+    { status: 404, code: "provider_endpoint" },
+    { failure: Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }), code: "provider_unreachable" },
+    { failure: new Error("fetch failed"), code: "provider_unreachable" },
+  ];
+  for (const scenario of scenarios) {
+    await withFetch(async () => {
+      if (scenario.failure) throw scenario.failure;
+      return new Response("no", { status: scenario.status ?? 500 });
+    }, async () => {
+      const provider = new OpenAiCompatibleProvider({ type: "openai-compatible", baseUrl: "http://local/v1", model: "m" });
+      await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error & { code?: string; hint?: string }) => {
+        assert.equal(error.code, scenario.code);
+        assert.ok(typeof error.hint === "string" && error.hint.length > 0);
+        assert.doesNotMatch(error.message, /fetch failed/, "raw fetch error text must not surface");
+        codes.add(error.code ?? "");
+        return true;
+      });
+    });
+  }
+  assert.equal(codes.size, 3, "auth, endpoint and unreachable must be distinct codes");
+});
+
+test("a configured but absent key env fails before any network call", async (t) => {
+  useEnv(t, { BUTLER_TEST_ABSENT_KEY: undefined });
+  let calls = 0;
+  await withFetch(async () => { calls += 1; return new Response("{}", { status: 200 }); }, async () => {
+    const providers = [
+      new OpenAiCompatibleProvider({ type: "openai-compatible", baseUrl: "http://local/v1", model: "m", apiKeyEnv: "BUTLER_TEST_ABSENT_KEY" }),
+      new AnthropicProvider({ type: "anthropic", baseUrl: "http://local/v1", model: "m", apiKeyEnv: "BUTLER_TEST_ABSENT_KEY" }),
+      new AnthropicProvider({ type: "anthropic", baseUrl: "http://local/v1", model: "m" }),
+    ];
+    for (const provider of providers) {
+      await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error & { code?: string; hint?: string }) => {
+        assert.equal(error.code, "missing_key");
+        assert.ok(typeof error.hint === "string" && error.hint.length > 0);
+        return true;
+      });
+    }
+  });
+  assert.equal(calls, 0, "a missing key must fail before any network call");
+});
+
+test("a malformed baseUrl fails before any network call", async (t) => {
+  const apiKeyEnv = "BUTLER_TEST_BASEURL_KEY";
+  process.env[apiKeyEnv] = "fixture-baseurl-key";
+  t.after(() => { delete process.env[apiKeyEnv]; });
+  let calls = 0;
+  await withFetch(async () => { calls += 1; return new Response("{}", { status: 200 }); }, async () => {
+    for (const baseUrl of ["not a url", "ftp://local/v1", ""]) {
+      for (const provider of [
+        new OpenAiCompatibleProvider({ type: "openai-compatible", baseUrl, model: "m" }),
+        new AnthropicProvider({ type: "anthropic", baseUrl, model: "m", apiKeyEnv }),
+      ]) {
+        await assert.rejects(provider.chat({ model: "m", messages: [], tools: [] }), (error: Error & { code?: string; hint?: string }) => {
+          assert.equal(error.code, "invalid_base_url", `baseUrl ${JSON.stringify(baseUrl)}`);
+          assert.ok(typeof error.hint === "string" && error.hint.length > 0);
+          return true;
+        });
+      }
+    }
+  });
+  assert.equal(calls, 0, "a malformed baseUrl must fail before any network call");
 });

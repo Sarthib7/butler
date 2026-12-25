@@ -265,11 +265,12 @@ test("POST /v1/provider accepts presetId and maps probe failure to 502 without s
     }) as typeof fetch;
     globalThis.fetch = stub;
     const before = (await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: Record<string, unknown> };
-    // The probe gets 503: the attach fails with 502 and the provider stays as it was.
+    // The probe gets 503: the attach fails with 502 provider_outage and the provider stays as it was.
     const unreachable = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ presetId: "ollama", model: "qwen3:4b" }) });
     assert.equal(unreachable.status, 502);
-    const unreachableBody = (await unreachable.json()) as { error: { code: string; message: string } };
-    assert.equal(unreachableBody.error.code, "provider_unreachable");
+    const unreachableBody = (await unreachable.json()) as { error: { code: string; message: string; hint?: string } };
+    assert.equal(unreachableBody.error.code, "provider_outage");
+    assert.ok(typeof unreachableBody.error.hint === "string" && unreachableBody.error.hint.length > 0, "an outage needs a hint");
     assert.deepEqual((await (await fetch(`${base}/v1/provider`, { headers })).json()).provider, before.provider);
     // Raw keys are still refused, including on the preset path.
     const rawKey = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ presetId: "openai", model: "gpt-4o", apiKey: SECRET }) });

@@ -727,9 +727,10 @@ test("unconfigured daemon boots: /health reports no provider and tasks fail fast
       assert.equal(((await sources.json()) as { sources: unknown[] }).sources.length, 6);
       const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "do something" }) });
       assert.equal(started.status, 409);
-      const error = ((await started.json()) as { error: { code: string; message: string } }).error;
+      const error = ((await started.json()) as { error: { code: string; message: string; hint?: string } }).error;
       assert.equal(error.code, "no_provider");
       assert.match(error.message, /Setup/);
+      assert.ok(typeof error.hint === "string" && error.hint.length > 0, "no_provider must carry a hint");
       assert.equal(handle.service.listTasks().length, 0, "a refused task must not be queued");
     } finally {
       await handle.close();
@@ -750,9 +751,10 @@ test("a provider without a chosen model fails tasks with no_model; an explicit p
     assert.equal(healthBody.providerConfigured, false);
     const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "pick nothing" }) });
     assert.equal(started.status, 409);
-    const error = ((await started.json()) as { error: { code: string; message: string } }).error;
+    const error = ((await started.json()) as { error: { code: string; message: string; hint?: string } }).error;
     assert.equal(error.code, "no_model");
     assert.match(error.message, /Setup/);
+    assert.ok(typeof error.hint === "string" && error.hint.length > 0, "no_model must carry a hint");
     assert.equal(handle.service.listTasks().length, 0, "a refused task must not be queued");
     const explicit = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "explicit model", provider: { model: "explicit-model" }, maxSteps: 1 }) });
     assert.equal(explicit.status, 202, "an explicitly chosen per-task model is a user choice and must run");
@@ -804,4 +806,79 @@ test("explicit env configuration boots configured and is reported by /health and
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test("user-fixable errors carry an actionable hint in the envelope", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-error-hints-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const unauthorized = await fetch(`${base}/v1/tools`);
+    assert.equal(unauthorized.status, 401);
+    const unauthBody = (await unauthorized.json()) as { error: { code: string; message: string; hint?: string } };
+    assert.equal(unauthBody.error.code, "unauthorized");
+    assert.ok(typeof unauthBody.error.hint === "string" && unauthBody.error.hint.length > 0, "unauthorized needs a hint");
+
+    const unknownField = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", bogus: 1 }) });
+    assert.equal(unknownField.status, 400);
+    const unknownBody = (await unknownField.json()) as { error: { code: string; message: string; hint?: string } };
+    assert.equal(unknownBody.error.code, "invalid_request");
+    assert.match(unknownBody.error.message, /bogus/, "the offending field name must stay in the message");
+    assert.ok(typeof unknownBody.error.hint === "string" && unknownBody.error.hint.length > 0, "invalid_request needs a hint");
+
+    const rawKey = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKey: "fixture-raw-key" }) });
+    assert.equal(rawKey.status, 400);
+    const rawKeyBody = (await rawKey.json()) as { error: { code: string; message: string; hint?: string } };
+    assert.match(rawKeyBody.error.hint ?? "", /apiKeyEnv/);
+    assert.ok(!JSON.stringify(rawKeyBody).includes("fixture-raw-key"), "error bodies must never echo key material");
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("attach probe failures are classified: 401 auth vs 404 endpoint vs unreachable, without switching", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-probe-classify-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  const realFetch = globalThis.fetch;
+  const secret = "fixture-probe-secret-key";
+  const previousOpenAi = process.env.OPENAI_API_KEY;
+  const previousAnthropic = process.env.ANTHROPIC_API_KEY;
+  process.env.OPENAI_API_KEY = secret;
+  process.env.ANTHROPIC_API_KEY = secret;
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const before = ((await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: Record<string, unknown> }).provider;
+    const cases: Array<{ presetId: string; model: string; probeUrl: string; respond: () => Response | never; code: string; hintPattern?: RegExp }> = [
+      { presetId: "openai", model: "gpt-4o", probeUrl: "https://api.openai.com/v1/models", respond: () => new Response("denied " + secret, { status: 401 }), code: "provider_auth", hintPattern: /OPENAI_API_KEY/ },
+      { presetId: "anthropic", model: "claude-haiku-4-5", probeUrl: "https://api.anthropic.com/v1/models", respond: () => new Response("not found", { status: 404 }), code: "provider_endpoint", hintPattern: /\/v1/ },
+      { presetId: "ollama", model: "qwen3:4b", probeUrl: "http://127.0.0.1:11434/v1/models", respond: () => { throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }); }, code: "provider_unreachable" },
+      { presetId: "lmstudio", model: "local-model", probeUrl: "http://127.0.0.1:1234/v1/models", respond: () => { throw new Error("ECONNREFUSED"); }, code: "provider_unreachable" },
+    ];
+    const seenCodes = new Set<string>();
+    for (const c of cases) {
+      globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+        if (String(input) === c.probeUrl) return c.respond();
+        return realFetch(input as string | URL, init);
+      }) as typeof fetch;
+      const response = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ presetId: c.presetId, model: c.model }) });
+      assert.equal(response.status, 502, `${c.presetId} probe failure stays a 502`);
+      const body = (await response.json()) as { error: { code: string; message: string; hint?: string } };
+      assert.equal(body.error.code, c.code, `${c.presetId} probe classification`);
+      assert.ok(typeof body.error.hint === "string" && body.error.hint.length > 0, `${c.presetId} needs a hint`);
+      if (c.hintPattern) assert.match(body.error.hint, c.hintPattern);
+      assert.ok(!JSON.stringify(body).includes(secret), "probe error bodies must never contain key material");
+      assert.deepEqual(((await (await fetch(`${base}/v1/provider`, { headers })).json()) as { provider: Record<string, unknown> }).provider, before, "a failed probe must not switch the provider");
+      seenCodes.add(body.error.code);
+    }
+    assert.equal(seenCodes.size, 3, "auth, endpoint and unreachable must be distinguishable at the route");
+  } finally {
+    globalThis.fetch = realFetch;
+    if (previousOpenAi === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previousOpenAi;
+    if (previousAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = previousAnthropic;
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
