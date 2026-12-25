@@ -2,9 +2,11 @@
 /// (ADR-0005 stage 1, BL-06; the protocol this file implements is the one documented in
 /// `macos/ButlerAX/butler-ax.swift`'s LIVE SCREEN PROTOCOL block and `src/runtime/stream.ts`).
 ///
-///   stdin:  one JSON line {"fps": 1-4, "maxWidth": 640-1920, "quality": 0.3-0.95};
-///           all three fields are required, anything else (missing, out of range, non-integer
-///           fps/maxWidth, malformed JSON) is a fatal argument error.
+///   argv:   `butler-capture stream <fps> <maxWidth> <quality>` — the daemon spawns exactly
+///           these four words with stdin closed; fps 1-4 integer, maxWidth 640-1920 integer,
+///           quality 0.3-0.95. Any other subcommand, argument count, or non-numeric word is a
+///           fatal argument error. This intake must stay in sync with the protocol headers in
+///           `src/runtime/stream.ts` and `macos/ButlerAX/butler-ax.swift` (LIVE SCREEN PROTOCOL).
 ///   stdout: NDJSON, one JSON object per line:
 ///           {"t": <epoch ms>, "hash": "<sha256 hex of the JPEG bytes>",
 ///            "mediaType": "image/jpeg", "data": "<base64 JPEG>"}
@@ -27,7 +29,7 @@ pub const MSG_QUALITY: str = "quality must be a number from 0.3 to 0.95"
 pub const MSG_CAPTURE: str = "screen capture failed; grant Screen Recording permission (System Settings -> Privacy & Security -> Screen Recording)"
 pub const MSG_ENCODE: str = "jpeg encoding failed"
 
-/// A stdin arguments line that is not one JSON object.
+/// An unusable argv: wrong subcommand, wrong argument count, or a non-numeric word.
 pub const MSG_ARGS: str = "invalid JSON arguments line"
 
 /// The signal watcher could not be opened, so a clean SIGTERM/SIGINT exit is impossible.
@@ -52,7 +54,7 @@ pub struct ErrorOut {
     pub error: str,
 }
 
-/// Validated stream settings from the stdin JSON line.
+/// Validated stream settings from the argv words.
 @derive(Copy, Eq, Show)
 pub struct CaptureCfg {
     pub fps: u64,
@@ -60,66 +62,43 @@ pub struct CaptureCfg {
     pub quality: f64,
 }
 
-/// The validated settings `line` asks for, or the protocol's error message for the first rule
-/// the line breaks. The line must be one JSON object; a missing or ill-typed field is answered
-/// with that field's range message (the field is required), a non-object or malformed document
-/// with [[MSG_ARGS]].
-pub fn parse_args(line: str) -> Result<CaptureCfg, str> {
-    let doc = std.json.Cursor.new(line)
-    let object = try {
-        let is_object = doc.kind()? is std.json.Kind.Object
-        if is_object {
-            doc.skip_value()?
-        }
-        is_object
-    } catch {
-        std.json.Bad { .. } => false,
-    }
-    if !object {
+/// The validated settings the argv words ask for: exactly `stream <fps> <maxWidth> <quality>`.
+/// A wrong subcommand, a wrong count, or a non-numeric word is [[MSG_ARGS]]; a parsed value
+/// outside its range is that field's range message, checked in the daemon's argument order.
+pub fn parse_argv(args: [str]) -> Result<CaptureCfg, str> {
+    if args.len() != 4 {
         return .Err(MSG_ARGS)
     }
-    let fps = match field_u64(line, "fps") {
-        .Some(v) if v >= 1 && v <= 4 => v,
-        _ => return .Err(MSG_FPS),
+    if args[0] != "stream" {
+        return .Err(MSG_ARGS)
     }
-    let max_width = match field_u64(line, "maxWidth") {
-        .Some(v) if v >= 640 && v <= 1920 => v,
-        _ => return .Err(MSG_MAX_WIDTH),
+    let fps = match i64_or_none(args[1]) {
+        .Some(v) if v >= 1 && v <= 4 => v.to_u64(),
+        .Some(_) => return .Err(MSG_FPS),
+        .None => return .Err(MSG_ARGS),
     }
-    let quality = match field_f64(line, "quality") {
+    let max_width = match i64_or_none(args[2]) {
+        .Some(v) if v >= 640 && v <= 1920 => v.to_u64(),
+        .Some(_) => return .Err(MSG_MAX_WIDTH),
+        .None => return .Err(MSG_ARGS),
+    }
+    let quality = match f64_or_none(args[3]) {
         .Some(v) if v >= 0.3 && v <= 0.95 => v,
-        _ => return .Err(MSG_QUALITY),
+        .Some(_) => return .Err(MSG_QUALITY),
+        .None => return .Err(MSG_ARGS),
     }
     .Ok(CaptureCfg { fps, max_width, quality })
 }
 
-/// The whole-number `key` field of the JSON object `line`, or `.None` when missing, ill-typed or
-/// not a whole number.
-priv fn field_u64(line: str, key: str) -> Option<u64> {
-    let c = std.json.Cursor.new(line)
-    let v = try {
-        match c.opt_field(key)? {
-            .Some(f) => f.as_u64()?,
-            .None => return .None,
-        }
-    } catch {
-        std.json.Bad { .. } => return .None,
-    }
-    .Some(v)
+/// `std.num.parse_i64` as an `Option`: a word that is not a whole number (or overflows) is
+/// `.None`, which `parse_argv` answers with [[MSG_ARGS]].
+priv fn i64_or_none(raw: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(raw)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }
 
-/// The number `key` field of the JSON object `line`, or `.None` when missing or ill-typed.
-priv fn field_f64(line: str, key: str) -> Option<f64> {
-    let c = std.json.Cursor.new(line)
-    let v = try {
-        match c.opt_field(key)? {
-            .Some(f) => f.as_f64()?,
-            .None => return .None,
-        }
-    } catch {
-        std.json.Bad { .. } => return .None,
-    }
-    .Some(v)
+/// `std.num.parse_f64` as an `Option`, since a non-numeric quality word is [[MSG_ARGS]].
+priv fn f64_or_none(raw: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => .None }
 }
 
 /// `bytes` as lowercase hex.
@@ -164,39 +143,6 @@ pub fn write_line(line: str) -> bool needs { std.sys.Stdio } {
 pub fn write_error(message: str) needs { std.sys.Stdio } {
     let line = std.json.encode(ErrorOut { error: message.clone() })
     let _ = write_line(line)
-}
-
-/// Whether a chunk of stdin already holds a whole line.
-pub fn has_newline(bytes: [u8]) -> bool {
-    for byte in bytes {
-        if byte == '\n' {
-            return true
-        }
-    }
-    false
-}
-
-/// The first line of `text`, without its newline.
-pub fn first_line(text: str) -> str {
-    let at = std.text.find(text, "\n") ?? text.len()
-    text[0..at]
-}
-
-/// The first stdin line: the JSON arguments the daemon pipes in. Empty when stdin fails; stdin
-/// that is not UTF-8 fails `std.Malformed`, which `main` reports as [[MSG_ARGS]].
-priv fn read_arg_line() -> str needs { std.sys.Stdio } fails { std.Malformed } {
-    let buf = std.bytes.Bytes.new()
-    loop {
-        if has_newline(buf.view_of()) {
-            break
-        }
-        let read = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => break }
-        if read == 0 {
-            break
-        }
-    }
-    let text = buf.to_str()?
-    first_line(text).clone()
 }
 
 /// The resident loop: grab one frame per `1 / cfg.fps` second through the [[Grabber]] service,
@@ -251,27 +197,16 @@ pub fn stream(cfg: CaptureCfg, w: std.sys.SignalWatcher) -> u8
     }
 }
 
-/// The stream binary: arguments from the first stdin JSON line, frames on stdout, exit 2 with
-/// one `{"error":..}` line on any protocol failure, exit 0 on SIGTERM/SIGINT.
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
+/// The stream binary: arguments from argv (`stream <fps> <maxWidth> <quality>`), frames on
+/// stdout, exit 2 with one `{"error":..}` line on any protocol failure, exit 0 on SIGTERM/SIGINT.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     if !(std.os.target() is .MacOs) {
         write_error(MSG_UNSUPPORTED)
         return 2
     }
     provide { std.tasks.PoolTasks, Capture, LiveGrabber } {
-        let line = try {
-            read_arg_line()?
-        } catch {
-            std.Malformed { .. } => {
-                write_error(MSG_ARGS)
-                return 2
-            }
-        }
-        if line.trim().is_empty() {
-            write_error(MSG_ARGS)
-            return 2
-        }
-        let cfg = match parse_args(line) {
+        let argv = std.os.args()
+        let cfg = match parse_argv(argv.view_of()) {
             .Ok(c) => c,
             .Err(message) => {
                 write_error(message)
