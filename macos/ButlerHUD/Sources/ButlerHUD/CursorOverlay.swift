@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreVideo
 import QuartzCore
 
 enum CursorTone: Equatable {
@@ -167,6 +168,25 @@ struct CursorOverlayLayout: Equatable {
   }
 }
 
+/// Pump gating for the cursor overlay: off when hidden, per-frame CVDisplayLink
+/// ticks only while shown and animating, a coarse ~250 ms follow cadence when
+/// shown but settled. Reduce motion never gets continuous animation.
+enum CursorPumpMode: Equatable {
+  case off
+  case frames
+  case coarse
+}
+
+enum CursorPumpGate {
+  static let coarseInterval: TimeInterval = 0.25
+
+  static func mode(visible: Bool, animating: Bool, reduceMotion: Bool) -> CursorPumpMode {
+    guard visible else { return .off }
+    if animating && !reduceMotion { return .frames }
+    return .coarse
+  }
+}
+
 @MainActor
 final class CursorPointerView: NSView {
   private static let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
@@ -183,6 +203,10 @@ final class CursorPointerView: NSView {
 
   private var renderState: CursorBadgeState = .hidden
   private var layoutResult: CursorOverlayLayout?
+  private var pressAnimationEnd: TimeInterval = 0
+
+  /// True while the press spring is still settling.
+  var isAnimating: Bool { CACurrentMediaTime() < pressAnimationEnd }
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -309,7 +333,10 @@ final class CursorPointerView: NSView {
     CATransaction.setDisableActions(true)
     pointerGroup.setAffineTransform(CGAffineTransform(scaleX: target, y: target))
     CATransaction.commit()
-    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+      pressAnimationEnd = 0
+      return
+    }
     let animation = CASpringAnimation(keyPath: "transform.scale")
     animation.fromValue = pressed ? 1.0 : 0.90
     animation.toValue = target
@@ -318,6 +345,7 @@ final class CursorPointerView: NSView {
     animation.mass = 1
     animation.duration = animation.settlingDuration
     pointerGroup.add(animation, forKey: "pressScale")
+    pressAnimationEnd = CACurrentMediaTime() + animation.duration
   }
 
   override func layout() {
@@ -369,11 +397,21 @@ final class CursorPointerView: NSView {
   }
 }
 
+/// Display-link callback context. Holds the controller weakly so the link never
+/// keeps it alive; `controller` is only read/written on the main actor.
+final class CursorPumpContext: @unchecked Sendable {
+  weak var controller: CursorBadgeController?
+}
+
 @MainActor
 final class CursorBadgeController {
   private let panel: NSPanel
   private let pointer: CursorPointerView
-  private var followTimer: Timer?
+  private var coarseTimer: Timer?
+  private var displayLink: CVDisplayLink?
+  private var retainedContext: UnsafeMutableRawPointer?
+  private let pumpContext = CursorPumpContext()
+  private var movementEnd: TimeInterval = 0
   private var currentState: CursorBadgeState = .hidden
   private var currentLayout: CursorOverlayLayout?
   private var chipSize = CGSize(width: 44, height: CursorOverlayLayout.chipHeight)
@@ -406,12 +444,25 @@ final class CursorBadgeController {
       .sink { [weak self] _ in
         self?.handleScreenChange()
       }
+    pumpContext.controller = self
+    // Prewarm: draw the first frame at alpha 0 so the first visible frame never stutters.
+    let warmLayout = solveLayout(pointer: NSEvent.mouseLocation, chipSize: chipSize)
+    pointer.apply(state: CursorBadgeState(visible: true, label: "ACTIVE", tone: .active), layout: warmLayout)
+    panel.setFrame(warmLayout.panelFrame, display: true)
+    panel.alphaValue = 0
+    panel.orderFrontRegardless()
+    panel.displayIfNeeded()
+    panel.orderOut(nil)
+    panel.alphaValue = 1
   }
 
   func update(state: CursorBadgeState) {
     let normalized = state.visible && !state.label.isEmpty ? state : .hidden
     if normalized == currentState {
-      if normalized.visible { updatePosition() }
+      if normalized.visible {
+        updatePosition()
+        refreshPump()
+      }
       return
     }
     let wasVisible = currentState.visible
@@ -425,15 +476,17 @@ final class CursorBadgeController {
     currentLayout = layout
     pointer.apply(state: normalized, layout: layout)
     panel.setFrame(layout.panelFrame, display: true)
-    if !wasVisible || followTimer == nil {
-      startTimer()
+    let needsOrderFront = !wasVisible || !isPumping
+    refreshPump()
+    if needsOrderFront {
       panel.orderFrontRegardless()
       hideSystemCursor()
     }
   }
 
   func shutdown() {
-    stopTimer()
+    stopDisplayLink()
+    stopCoarseTimer()
     screenObserver?.cancel()
     screenObserver = nil
     panel.orderOut(nil)
@@ -444,7 +497,9 @@ final class CursorBadgeController {
   }
 
   private func hide() {
-    stopTimer()
+    stopDisplayLink()
+    stopCoarseTimer()
+    movementEnd = 0
     pressTracker.reset()
     pointer.setPressed(false)
     panel.orderOut(nil)
@@ -466,21 +521,108 @@ final class CursorBadgeController {
     }
   }
 
-  private func startTimer() {
-    guard followTimer == nil else { return }
-    let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        self?.tick()
-      }
+  private var isPumping: Bool { displayLink != nil || coarseTimer != nil }
+
+  private func refreshPump() {
+    let animating = pointer.isAnimating || CACurrentMediaTime() < movementEnd
+    let mode = CursorPumpGate.mode(
+      visible: currentState.visible,
+      animating: animating,
+      reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    )
+    switch mode {
+    case .off:
+      stopDisplayLink()
+      stopCoarseTimer()
+    case .frames:
+      stopCoarseTimer()
+      startDisplayLink()
+    case .coarse:
+      stopDisplayLink()
+      startCoarseTimer()
     }
-    timer.tolerance = 0.005
-    RunLoop.main.add(timer, forMode: .common)
-    followTimer = timer
   }
 
-  private func stopTimer() {
-    followTimer?.invalidate()
-    followTimer = nil
+  private func startDisplayLink() {
+    guard displayLink == nil else { return }
+    var link: CVDisplayLink?
+    guard CVDisplayLinkCreateWithActiveCGDisplays(&link) == kCVReturnSuccess, let link else {
+      startCoarseTimer()
+      return
+    }
+    // Retained for the link's lifetime so in-flight callbacks never see a freed box.
+    let context = Unmanaged.passRetained(pumpContext).toOpaque()
+    CVDisplayLinkSetOutputCallback(link, Self.displayLinkOutput, context)
+    guard CVDisplayLinkStart(link) == kCVReturnSuccess else {
+      Unmanaged<CursorPumpContext>.fromOpaque(context).release()
+      startCoarseTimer()
+      return
+    }
+    retainedContext = context
+    displayLink = link
+  }
+
+  private func stopDisplayLink() {
+    guard let link = displayLink else { return }
+    CVDisplayLinkStop(link)
+    displayLink = nil
+    if let context = retainedContext {
+      Unmanaged<CursorPumpContext>.fromOpaque(context).release()
+      retainedContext = nil
+    }
+  }
+
+  // CVDisplayLink fires on a non-main thread: this callback only hops to the
+  // main actor; every layer/frame mutation stays in @MainActor code below.
+  private static let displayLinkOutput: CVDisplayLinkOutputCallback = { _, _, _, _, _, context in
+    guard let context else { return kCVReturnSuccess }
+    let box = Unmanaged<CursorPumpContext>.fromOpaque(context).takeUnretainedValue()
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        box.controller?.displayLinkDidFire()
+      }
+    }
+    return kCVReturnSuccess
+  }
+
+  private func displayLinkDidFire() {
+    pumpTick()
+  }
+
+  private func startCoarseTimer() {
+    guard coarseTimer == nil else { return }
+    let timer = Timer(timeInterval: CursorPumpGate.coarseInterval, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.pumpTick()
+      }
+    }
+    timer.tolerance = 0.05
+    RunLoop.main.add(timer, forMode: .common)
+    coarseTimer = timer
+  }
+
+  private func stopCoarseTimer() {
+    coarseTimer?.invalidate()
+    coarseTimer = nil
+  }
+
+  private func pumpTick() {
+    guard currentState.visible else {
+      refreshPump()
+      return
+    }
+    tick()
+    refreshPump()
+  }
+
+  isolated deinit {
+    if let link = displayLink {
+      CVDisplayLinkStop(link)
+    }
+    if let context = retainedContext {
+      Unmanaged<CursorPumpContext>.fromOpaque(context).release()
+    }
+    coarseTimer?.invalidate()
   }
 
   private func handleScreenChange() {
@@ -507,6 +649,8 @@ final class CursorBadgeController {
     let layout = solveLayout(pointer: pointer, chipSize: chipSize)
     if layout != currentLayout {
       currentLayout = layout
+      // Cursor movement keeps the per-frame pump alive until it settles.
+      movementEnd = CACurrentMediaTime() + CursorPumpGate.coarseInterval
       self.pointer.setLayout(layout)
       panel.setFrame(layout.panelFrame, display: true)
     }
