@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           SRC=$(ls macos/ButlerHUD/Sources/ButlerHUD/*.swift | grep -v '/main\.swift$')
-          for suite in test/provider-settings.swift test/hud-voice-approval.swift test/cursor-overlay.swift test/blood-env-wiring.swift test/hud-lock-in.swift test/cursor-pump.swift test/hud-island-scope.swift test/model-discovery-auth.swift test/provider-agnostic-app.swift test/pill-minimal.swift test/ui-fast-feedback.swift test/setup-first.swift; do
+          for suite in test/provider-settings.swift test/hud-voice-approval.swift test/cursor-overlay.swift test/blood-env-wiring.swift test/hud-lock-in.swift test/cursor-pump.swift test/hud-island-scope.swift test/model-discovery-auth.swift test/provider-agnostic-app.swift test/pill-minimal.swift test/ui-fast-feedback.swift test/setup-first.swift test/locked-follow-ups.swift test/log-retention.swift test/cursor-triangle.swift; do
             echo "== $suite =="
             # shellcheck disable=SC2086
             swiftc -O $SRC "$suite" -o "${TMPDIR:-/tmp}/$(basename "$suite" .swift)-checks"
