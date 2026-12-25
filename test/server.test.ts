@@ -882,3 +882,39 @@ test("attach probe failures are classified: 401 auth vs 404 endpoint vs unreacha
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("internal errors log a bounded, stack-free line (stderr is persisted to daemon.log)", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-log-"));
+  const config = defaultConfig(root);
+  config.provider = { type: "openai-compatible", baseUrl: "http://127.0.0.1:9", model: "unreachable-test-provider" };
+  const handle = await startButlerServer({ ...config, server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "log probe", maxSteps: 1 }) });
+    const id = ((await started.json()) as { task: { id: string } }).task.id;
+    const finished = await waitFor(() => {
+      const current = handle.service.getTask(id);
+      return current?.endedAt && current.transcriptPath ? current : undefined;
+    });
+    assert.ok(finished);
+    rmSync(finished.transcriptPath as string);
+    const response = await fetch(`${base}/v1/transcripts/${id}`, { headers });
+    assert.equal(response.status, 500);
+  } finally {
+    console.error = original;
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+  const logged = lines.filter((line) => line.includes("internal server error"));
+  assert.equal(logged.length, 1, "exactly one internal-error log line");
+  const line = logged[0] as string;
+  assert.ok(!line.includes("\n"), "log line must be single-line");
+  assert.ok(!/\bat\s+\S+:\d+:\d+/.test(line), "no stack frames");
+  assert.ok(!line.includes(root), "no absolute workspace path");
+  assert.ok(!/https?:\/\//.test(line), "no URLs");
+  assert.ok(line.length <= 300, "bounded length");
+});

@@ -540,8 +540,17 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       else if (error instanceof InvalidBrowserSpaceError) sendError(res, 400, "invalid_request", error.message, "Use 1-32 lowercase letters, digits, hyphens, or underscores.");
       else if (error instanceof BrowserSpaceInUseError) sendError(res, 409, "browser_space_in_use", error.message, "Stop the task using that space, or choose a different browserSpace.");
       else {
-        // Internal details (absolute paths, parser text) stay server-side; REST gets a fixed body (audit V10).
-        console.error("[butler] internal server error:", error instanceof Error ? (error.stack ?? error.message) : String(error));
+        // stderr is captured verbatim into the app's persisted daemon.log, so stack traces (URLs and absolute paths)
+        // and free-text message content must never be written there; the REST body stays the fixed generic one (audit V10).
+        const name = error instanceof Error && error.name ? error.name : "Error";
+        const rawMessage = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+        const safeMessage = rawMessage
+          .replace(/https?:\/\/\S+/g, "[URL]")
+          .replace(/\S*(?:\/|[A-Za-z]:\\)\S*/g, "[PATH]")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 200);
+        console.error(`[butler] internal server error: ${name}: ${safeMessage}`);
         sendError(res, 500, "internal_error", "internal error");
       }
     }
