@@ -24,7 +24,6 @@ final class HUDState {
   private var decisionInFlight = false
   var t3Confirmation: String = ""
   var daemonConnected: Bool = false
-  private(set) var locked: Bool = false
 
   private let client: ButlerClient
   private let voice: VoiceRecognizer
@@ -56,27 +55,14 @@ final class HUDState {
     }
   }
 
-  private var showsReply: Bool {
-    switch phase {
-    case .done, .error: return true
-    default: return false
-    }
-  }
-
-  var canStartConversation: Bool {
-    !inConversation && (phase == .idle || showsReply)
-  }
-
+  /// One mode: the same trigger starts and stops a continuing conversation.
+  /// While it is on, every reply is followed by listening again; only the
+  /// trigger, Esc/stop, or an error ends it.
   func toggleConversation() {
-    guard !locked else { return }
     if inConversation {
       endConversation()
-    } else if showsReply {
-      dismiss()
-      startConversation()
-    } else if phase != .idle {
-      endConversation()
     } else {
+      if phase != .idle { dismiss() }
       startConversation()
     }
   }
@@ -88,27 +74,12 @@ final class HUDState {
   }
 
   func endConversation() {
-    inConversation = false
     history.removeAll()
-    speaker.stop()
-    _ = voice.stop()
-    pollTask?.cancel()
     if let task = activeTask, !task.isTerminal {
       let taskId = task.id
       Task { _ = await client.stopTask(id: taskId) }
     }
     dismiss()
-  }
-
-  func lockIn() {
-    locked = true
-    if !inConversation {
-      startConversation()
-    } else if phase != .listening {
-      beginListeningTurn()
-    } else {
-      onEdgeGlowChanged?(.listening)
-    }
   }
 
   private func beginListeningTurn() {
@@ -228,7 +199,7 @@ final class HUDState {
         try await self.client.decideApproval(digest: approval.digest, approve: approve, confirmation: confirmation)
         self.t3Confirmation = ""
         self.pendingApproval = nil
-        if self.activeTask == nil { self.dismiss() }
+        if self.activeTask == nil, !self.inConversation { self.dismiss() }
       } catch {
         guard self.phase != .idle else { return }
         // Restore the approval so the user can retry; surface the cause inline.
@@ -242,9 +213,11 @@ final class HUDState {
   }
 
   func dismiss() {
-    locked = false
+    inConversation = false
     resumeListeningTask?.cancel()
     pollTask?.cancel()
+    speaker.stop()
+    _ = voice.stop()
     pendingApproval = nil
     approvalNotice = ""
     activeTask = nil
@@ -416,7 +389,9 @@ final class HUDState {
   }
 
   func showError(_ message: String) {
-    locked = false
+    inConversation = false
+    resumeListeningTask?.cancel()
+    pollTask?.cancel()
     onCursorBadgeChanged?(.hidden)
     let line = ButlerErrorText.bounded(AppLogger.scrubSecrets(message))
     setPhase(.error(line))
@@ -430,21 +405,19 @@ final class HUDState {
 
   private func speakReply(_ message: String) {
     guard speaker.enabled else {
-      if locked {
-        // Locked conversations keep taking follow-ups even with voice replies off.
+      if inConversation {
+        // No spoken reply: take the next command right away.
         beginListeningTurn()
-        return
+      } else {
+        onEdgeGlowChanged?(.off)
       }
-      if inConversation { inConversation = false }
-      onEdgeGlowChanged?(.off)
       return
     }
     if inConversation {
       onEdgeGlowChanged?(.listening)
       let replyPhase = phase
-      let replyLocked = locked
       speakWithMicClosed(message) { state in
-        guard state.phase == replyPhase, state.locked == replyLocked else { return }
+        guard state.inConversation, state.phase == replyPhase else { return }
         state.beginListeningTurn()
       }
     } else {
