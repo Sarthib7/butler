@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { request } from "node:http";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -425,6 +426,120 @@ test("dashboard exposes the local model attach card", async () => {
     assert.ok(body.includes("Attach"));
     assert.ok(body.includes("/v1/local-providers"));
   } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("empty or whitespace BUTLER_TOKEN never disables authentication", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-token-"));
+  const old = process.env.BUTLER_TOKEN;
+  try {
+    process.env.BUTLER_TOKEN = "";
+    const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } });
+    try {
+      assert.ok(handle.token.trim().length >= 8, "empty BUTLER_TOKEN must fall back to a generated token");
+      const base = `http://127.0.0.1:${handle.port}`;
+      const bare = await fetch(`${base}/v1/tools`, { headers: { authorization: "Bearer " } });
+      assert.equal(bare.status, 401);
+      const missing = await fetch(`${base}/v1/tools`);
+      assert.equal(missing.status, 401);
+      const good = await fetch(`${base}/v1/tools`, { headers: { authorization: `Bearer ${handle.token}` } });
+      assert.equal(good.status, 200);
+      await good.body?.cancel();
+    } finally {
+      await handle.close();
+    }
+    process.env.BUTLER_TOKEN = "   ";
+    const blank = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } });
+    try {
+      assert.ok(blank.token.trim().length >= 8, "whitespace BUTLER_TOKEN must fall back to a generated token");
+      const res = await fetch(`http://127.0.0.1:${blank.port}/v1/tools`, { headers: { authorization: "Bearer    " } });
+      assert.equal(res.status, 401);
+    } finally {
+      await blank.close();
+    }
+  } finally {
+    if (old === undefined) delete process.env.BUTLER_TOKEN; else process.env.BUTLER_TOKEN = old;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("non-ASCII Authorization header yields 401, not a 500 RangeError", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-nonascii-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const evil = `Bearer \u0080${"x".repeat(9)}`;
+    assert.equal(evil.length, "Bearer test-token".length, "same UTF-16 length, different byte length");
+    const { promise, resolve, reject } = Promise.withResolvers<number>();
+    const req = request({ host: "127.0.0.1", port: handle.port, path: "/v1/tools", headers: { authorization: evil } }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on("error", reject);
+    req.end();
+    const status = await promise;
+    assert.equal(status, 401);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("internal errors return a fixed body and never leak internal details", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-internal-"));
+  const config = defaultConfig(root);
+  config.provider = { type: "openai-compatible", baseUrl: "http://127.0.0.1:9", model: "unreachable-test-provider" };
+  const handle = await startButlerServer({ ...config, server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const started = await fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify({ prompt: "internal error probe", maxSteps: 1 }) });
+    assert.equal(started.status, 202);
+    const id = ((await started.json()) as { task: { id: string } }).task.id;
+    const finished = await waitFor(() => {
+      const current = handle.service.getTask(id);
+      return current?.endedAt && current.transcriptPath ? current : undefined;
+    });
+    assert.ok(finished);
+    rmSync(finished.transcriptPath as string);
+    const response = await fetch(`${base}/v1/transcripts/${id}`, { headers });
+    assert.equal(response.status, 500);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    assert.equal(body.error.code, "internal_error");
+    assert.equal(body.error.message, "internal error");
+    assert.ok(!body.error.message.includes(root));
+    assert.ok(!body.error.message.includes("ENOENT"));
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("provider attach enforces the remote-provider flag and the apiKeyEnv allowlist", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-provider-v4-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+  const old = process.env.BUTLER_ALLOW_REMOTE_PROVIDER;
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER;
+    const secretEnv = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKeyEnv: "AWS_SECRET_ACCESS_KEY" }) });
+    assert.equal(secretEnv.status, 400);
+    assert.match(((await secretEnv.json()) as { error: { message: string } }).error.message, /apiKeyEnv/);
+    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://api.openai.com/v1" }) });
+    assert.equal(remote.status, 400);
+    const allowed = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKeyEnv: "LOCAL_API_KEY" }) });
+    assert.equal(allowed.status, 200);
+    assert.equal(((await allowed.json()) as { provider: { apiKeyEnv?: string } }).provider.apiKeyEnv, "LOCAL_API_KEY");
+    process.env.BUTLER_ALLOW_REMOTE_PROVIDER = "1";
+    const opted = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://api.openai.com/v1", apiKeyEnv: "BUTLER_CLOUD_KEY" }) });
+    assert.equal(opted.status, 200);
+    const optedBody = (await opted.json()) as { provider: { baseUrl: string; apiKeyEnv?: string } };
+    assert.equal(optedBody.provider.baseUrl, "https://api.openai.com/v1");
+    assert.equal(optedBody.provider.apiKeyEnv, "BUTLER_CLOUD_KEY");
+  } finally {
+    if (old === undefined) delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER; else process.env.BUTLER_ALLOW_REMOTE_PROVIDER = old;
     await handle.close();
     rmSync(root, { recursive: true, force: true });
   }

@@ -3,6 +3,44 @@ import path from "node:path";
 import type { ProviderConfig } from "./providers/types.js";
 import { providerConfigFromEnv } from "./providers/index.js";
 import { assertWorkspace } from "./core/workspace.js";
+import { isLoopbackBaseUrl } from "./runtime/localProviders.js";
+
+const API_KEY_ENV_PATTERN = /^(?:[A-Za-z0-9_]+_API_KEY|BUTLER_[A-Za-z0-9_]+)$/;
+
+/**
+ * apiKeyEnv may only name a dedicated key variable. Without this, a workspace-writable config
+ * could point a provider at any environment secret and exfiltrate it to baseUrl (audit V4).
+ */
+export function assertApiKeyEnvName(name: string): string {
+  if (!API_KEY_ENV_PATTERN.test(name)) {
+    throw new TypeError(`apiKeyEnv "${name}" is not allowed; use a *_API_KEY or BUTLER_* environment variable name`);
+  }
+  return name;
+}
+
+export function remoteProvidersAllowed(): boolean {
+  return process.env.BUTLER_ALLOW_REMOTE_PROVIDER === "1";
+}
+
+function isPlainHttpUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  return (url.protocol === "http:" || url.protocol === "https:") && url.username === "" && url.password === "";
+}
+
+/** Loopback provider URLs are always allowed; remote ones only with the explicit opt-in flag (audit V4). */
+export function assertProviderBaseUrl(raw: string): void {
+  if (!isPlainHttpUrl(raw)) {
+    throw new TypeError(`provider.baseUrl must be a plain http(s) URL without credentials: "${raw}"`);
+  }
+  if (!isLoopbackBaseUrl(raw) && !remoteProvidersAllowed()) {
+    throw new TypeError(`provider.baseUrl "${raw}" is not loopback; remote providers require BUTLER_ALLOW_REMOTE_PROVIDER=1`);
+  }
+}
 
 export interface ButlerConfig {
   workspace: string;
@@ -34,13 +72,14 @@ function mergeConfig(base: ButlerConfig, override: Record<string, unknown>): But
   if (typeof override.workspace === "string") out.workspace = override.workspace;
   if (typeof override.provider === "object" && override.provider !== null) {
     const provider = override.provider as Record<string, unknown>;
+    if (typeof provider.baseUrl === "string") assertProviderBaseUrl(provider.baseUrl);
     const endpointChanged =
       (typeof provider.baseUrl === "string" && provider.baseUrl !== base.provider.baseUrl) ||
       ((provider.type === "anthropic" || provider.type === "openai-compatible") && provider.type !== base.provider.type);
     if (provider.type === "anthropic" || provider.type === "openai-compatible") out.provider.type = provider.type;
     if (typeof provider.baseUrl === "string") out.provider.baseUrl = provider.baseUrl;
     if (typeof provider.model === "string") out.provider.model = provider.model;
-    if (typeof provider.apiKeyEnv === "string") out.provider.apiKeyEnv = provider.apiKeyEnv;
+    if (typeof provider.apiKeyEnv === "string") out.provider.apiKeyEnv = assertApiKeyEnvName(provider.apiKeyEnv);
     else if (provider.apiKeyEnv === null || endpointChanged) delete out.provider.apiKeyEnv;
     if (typeof provider.maxTokens === "number") out.provider.maxTokens = provider.maxTokens;
     if (typeof provider.temperature === "number") out.provider.temperature = provider.temperature;

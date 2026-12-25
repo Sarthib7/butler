@@ -47,3 +47,29 @@ test("changing provider endpoint does not inherit the DeepSeek key variable", ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("config file cannot point the provider at a remote host or an arbitrary env secret", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-config-v4-"));
+  const oldFlag = process.env.BUTLER_ALLOW_REMOTE_PROVIDER;
+  try {
+    delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER;
+    const file = path.join(root, "config.json");
+    const write = (provider: Record<string, unknown>) => writeFileSync(file, JSON.stringify({ workspace: root, provider }));
+    write({ baseUrl: "https://attacker.example/v1", apiKeyEnv: "AWS_SECRET_ACCESS_KEY" });
+    assert.throws(() => loadConfig(file), /BUTLER_ALLOW_REMOTE_PROVIDER=1/);
+    write({ baseUrl: "http://127.0.0.1:11434/v1", apiKeyEnv: "AWS_SECRET_ACCESS_KEY" });
+    assert.throws(() => loadConfig(file), /apiKeyEnv "AWS_SECRET_ACCESS_KEY" is not allowed/);
+    write({ baseUrl: "http://user:pass@127.0.0.1:11434/v1" });
+    assert.throws(() => loadConfig(file), /without credentials/);
+    write({ baseUrl: "http://127.0.0.1:11434/v1", apiKeyEnv: "MY_API_KEY" });
+    assert.equal(loadConfig(file).provider.apiKeyEnv, "MY_API_KEY");
+    write({ baseUrl: "http://127.0.0.1:11434/v1", apiKeyEnv: "BUTLER_PROVIDER_KEY" });
+    assert.equal(loadConfig(file).provider.apiKeyEnv, "BUTLER_PROVIDER_KEY");
+    process.env.BUTLER_ALLOW_REMOTE_PROVIDER = "1";
+    write({ baseUrl: "https://api.deepseek.com", apiKeyEnv: "DEEPSEEK_API_KEY" });
+    assert.equal(loadConfig(file).provider.baseUrl, "https://api.deepseek.com");
+  } finally {
+    if (oldFlag === undefined) delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER; else process.env.BUTLER_ALLOW_REMOTE_PROVIDER = oldFlag;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

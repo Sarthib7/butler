@@ -172,10 +172,24 @@ loadHealth();loadProvider();loadAuthority();loadTools();
 }
 
 function authenticated(req: IncomingMessage, token: string): boolean {
+  // An empty or whitespace-only token would let "Bearer " authenticate; fail closed instead (audit V3).
+  if (token.trim() === "") return false;
   const header = req.headers.authorization ?? "";
-  const expected = `Bearer ${token}`;
-  if (header.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(header), Buffer.from(expected));
+  // Compare raw latin1 bytes: header strings arrive latin1-decoded, and UTF-8 re-encoding would give
+  // bytes >= 0x80 a different length, making timingSafeEqual throw a RangeError (audit V11).
+  const actual = Buffer.from(header, "latin1");
+  const expected = Buffer.from(`Bearer ${token}`, "latin1");
+  if (actual.length !== expected.length) return false;
+  try {
+    return timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+function resolveToken(explicit?: string): string {
+  const candidate = explicit ?? process.env.BUTLER_TOKEN;
+  return typeof candidate === "string" && candidate.trim() !== "" ? candidate : randomUUID();
 }
 
 class BadRequestError extends Error {}
@@ -193,7 +207,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
     throw new Error("refusing to bind Butler outside loopback without BUTLER_ALLOW_REMOTE=1");
   }
   const service = new ButlerService(config);
-  const token = options.token ?? process.env.BUTLER_TOKEN ?? randomUUID();
+  const token = resolveToken(options.token);
 
   const server = createServer(async (req, res) => {
     try {
@@ -403,7 +417,11 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
     } catch (error) {
       if (error instanceof BadRequestError || error instanceof InvalidBrowserSpaceError) sendError(res, 400, "invalid_request", error.message);
       else if (error instanceof BrowserSpaceInUseError) sendError(res, 409, "browser_space_in_use", error.message);
-      else sendError(res, 500, "internal_error", error instanceof Error ? error.message : String(error));
+      else {
+        // Internal details (absolute paths, parser text) stay server-side; REST gets a fixed body (audit V10).
+        console.error("[butler] internal server error:", error instanceof Error ? (error.stack ?? error.message) : String(error));
+        sendError(res, 500, "internal_error", "internal error");
+      }
     }
   });
 
