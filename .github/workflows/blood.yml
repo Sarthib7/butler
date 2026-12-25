@@ -12,16 +12,23 @@ env:
 
 jobs:
   blood:
-    # Skips on branches where the Blood package has not landed yet (e.g. main before
-    # the feat/blood-native integration merge).
-    if: hashFiles('blood/butler-native/package.blood') != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Detect Blood package
+        id: pkg
+        run: |
+          if [ -f blood/butler-native/package.blood ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Blood package not present on this branch; skipping"
+          fi
       # Inline copy of the upstream setup-blood pattern
       # (anomalyco/blood .github/actions/setup-blood + tools/install/install.sh):
       # download the release archive, verify SHA256SUMS.txt fail-closed, extract, PATH.
       - name: Install Blood ${{ env.BLOOD_VERSION }} (linux-x86_64)
+        if: steps.pkg.outputs.present == 'true'
         run: |
           set -euo pipefail
           version="$BLOOD_VERSION"
@@ -49,12 +56,15 @@ jobs:
       # main_tests.blood and motion_tests.blood are pure: neither provides `Cg`,
       # so no test can reach CoreGraphics/WindowServer and all run on Linux.
       - name: Blood check
+        if: steps.pkg.outputs.present == 'true'
         run: blood check
         working-directory: blood/butler-native
       - name: Blood lint
+        if: steps.pkg.outputs.present == 'true'
         run: blood lint
         working-directory: blood/butler-native
       - name: Blood test
+        if: steps.pkg.outputs.present == 'true'
         run: blood test
         working-directory: blood/butler-native
 
