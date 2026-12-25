@@ -27,7 +27,10 @@ async function osascriptJxa(lines: string[], args: string[], cwd: string, signal
   return result.stdout.trim();
 }
 
+/** BUTLER_AX_BIN, when non-empty, overrides the default butler-ax helper path (operator/test override); returned as-is, callers handle a missing binary. */
 function butlerAxBinary(): string | undefined {
+  const override = process.env.BUTLER_AX_BIN;
+  if (override !== undefined && override !== "") return override;
   const helperPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
   return existsSync(helperPath) ? helperPath : undefined;
 }
