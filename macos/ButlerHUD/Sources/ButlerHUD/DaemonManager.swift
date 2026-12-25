@@ -148,7 +148,10 @@ final class DaemonManager {
     let baseURL: String?
     switch provider {
     case .openai, .deepseek: baseURL = settings.effectiveBaseURL
-    case .anthropic: baseURL = nil
+    case .anthropic: baseURL = ButlerProvider.normalizedBaseURL(settings.effectiveBaseURL, for: provider)
+    case .unselected:
+      setError(SettingsError.missingProvider.localizedDescription)
+      return false
     case .ollama, .lmStudio, .lemonade, .custom:
       guard let endpoint = CustomEndpoint(settings.effectiveBaseURL) else {
         setError(SettingsError.invalidEndpoint.localizedDescription)
@@ -162,7 +165,7 @@ final class DaemonManager {
     }
     let key = settings.loadAPIKey(for: provider)
     guard key != nil || !settings.requiresAPIKey else {
-      setError("Save an API key in Setup to start Butler.")
+      setError("No API key saved for \(provider.displayName). Add it in Setup, then start again.")
       return false
     }
     guard let runtime = resolveRuntimeRoot() else {
@@ -182,7 +185,7 @@ final class DaemonManager {
     resolvedNodePath = nodePath
     resolvedNodeVersion = version
     guard let token = Self.randomToken() else {
-      setError("Could not generate a secure token for Butler.")
+      setError("Could not generate a secure token. Restart Butler and try again.")
       return false
     }
     let local = ButlerEndpoint(url: ButlerEndpoint.localURL, token: token)
@@ -226,7 +229,7 @@ final class DaemonManager {
         if self.status == .running(external: false) {
           self.runningProvider = nil
           self.endpoint.withLock { $0 = ButlerEndpoint(url: ButlerEndpoint.localURL, token: "") }
-          self.setError("Butler engine exited (\(code)).")
+          self.setError("Butler engine exited (code \(code)). Check Diagnostics, then start again.")
         }
       }
     }
@@ -266,7 +269,7 @@ final class DaemonManager {
     guard generation == start else { return false }
     if daemon.isRunning { daemon.terminate() }
     let lastLine = AppLogger.tail(AppLogger.daemonLogURL, maxLines: 1)
-    setError(lastLine.isEmpty ? "Butler engine did not become ready." : "Butler engine did not become ready. \(lastLine)")
+    setError(lastLine.isEmpty ? "Butler engine did not become ready. Check Diagnostics for the engine log." : "Butler engine did not become ready. \(lastLine) Check Diagnostics for details.")
     return false
   }
 

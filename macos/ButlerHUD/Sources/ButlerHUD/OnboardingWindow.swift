@@ -226,7 +226,7 @@ private struct SetupProvider: View {
     case .lmStudio: "Default: http://localhost:1234/v1 · no key needed"
     case .lemonade: "Default: http://localhost:13305/v1 · no key needed"
     case .custom: "Local example: http://127.0.0.1:11434/v1"
-    case .openai, .anthropic, .deepseek: ""
+    case .unselected, .openai, .anthropic, .deepseek: ""
     }
   }
 

@@ -14,6 +14,9 @@ enum ModelDiscoveryError: LocalizedError, Equatable {
       if code == 401 || code == 403 {
         return "The provider rejected the API key (HTTP \(code)). Check the key for this provider, then refresh models."
       }
+      if code == 404 {
+        return "Provider returned 404: the endpoint path is wrong. Check the Endpoint URL includes /v1, then refresh models."
+      }
       return "Model server returned HTTP \(code)."
     case .responseTooLarge: return "Model list is too large."
     case .invalidResponse: return "Model server returned an unexpected model list. Enter a model ID manually."
