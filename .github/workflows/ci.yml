@@ -10,7 +10,7 @@ jobs:
   test:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -26,7 +26,7 @@ jobs:
   swift-checks:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Typecheck and run HUD Swift check suites
         run: |
           set -euo pipefail
@@ -41,7 +41,7 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: TruffleHog secret scan
@@ -52,7 +52,7 @@ jobs:
   release-signing:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Shell syntax check
         run: |
           bash -n macos/ButlerHUD/package-release.sh
