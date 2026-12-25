@@ -4,7 +4,7 @@ import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
-import type { ToolDefinition, ToolResult } from "./types.js";
+import type { ToolContext, ToolDefinition, ToolResult, ToolRisk } from "./types.js";
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -14,6 +14,25 @@ function requiredPath(args: JsonObject): string {
   const pathname = requireString(args, "path");
   if (pathname.includes("\0")) throw new TypeError("path contains NUL");
   return pathname;
+}
+
+/** Workspace files that configure Butler or git itself; writes always need T3 approval, even in auto mode. */
+function isControlFile(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const segments = normalized.split("/");
+  return segments[segments.length - 1] === "butler.config.json" || segments.includes(".git");
+}
+
+function stateReadRisk(tool: string, context: ToolContext, input: string): ToolRisk {
+  try {
+    const pathname = resolveInsideWorkspace(context.workspace, input);
+    if (isButlerStatePath(relativeInsideWorkspace(context.workspace, pathname))) {
+      return { tier: "T3", reason: "the read targets Butler runtime state", refusal: `${tool} cannot expose Butler runtime state; it holds transcripts, browser profiles, and authority material` };
+    }
+    return { tier: "T0", reason: "reads workspace files" };
+  } catch {
+    return { tier: "T3", reason: "read target could not be resolved" };
+  }
 }
 
 export const fsReadTool: ToolDefinition = {
@@ -34,9 +53,13 @@ export const fsReadTool: ToolDefinition = {
     const maxBytes = optionalNumber(args, "maxBytes");
     if (maxBytes !== undefined && (maxBytes < 1 || maxBytes > 65_536)) throw new TypeError("maxBytes must be 1..65536");
   },
+  risk: (args, context) => stateReadRisk("fs.read", context, requiredPath(args)),
   readback: (args) => `Read file ${requiredPath(args)}`,
   async execute(args, context): Promise<ToolResult> {
     const pathname = resolveInsideWorkspace(context.workspace, requiredPath(args));
+    if (isButlerStatePath(relativeInsideWorkspace(context.workspace, pathname))) {
+      throw new Error("fs.read cannot expose Butler runtime state");
+    }
     const maxBytes = optionalNumber(args, "maxBytes") ?? 16_384;
     const totalBytes = statSync(pathname).size;
     const toRead = Math.min(totalBytes, maxBytes);
@@ -82,10 +105,14 @@ export const fsListTool: ToolDefinition = {
     if (args.path !== undefined) requiredPath(args);
     if (args.recursive !== undefined && typeof args.recursive !== "boolean") throw new TypeError("recursive must be boolean");
   },
+  risk: (args, context) => stateReadRisk("fs.list", context, typeof args.path === "string" ? args.path : "."),
   readback: (args) => `List files in ${typeof args.path === "string" ? args.path : "."}`,
   async execute(args, context): Promise<ToolResult> {
     const input = typeof args.path === "string" ? args.path : ".";
     const root = resolveInsideWorkspace(context.workspace, input);
+    if (isButlerStatePath(relativeInsideWorkspace(context.workspace, root))) {
+      throw new Error("fs.list cannot expose Butler runtime state");
+    }
     const recursive = args.recursive === true;
     const rows: string[] = [];
     const walk = (dir: string): void => {
@@ -93,6 +120,7 @@ export const fsListTool: ToolDefinition = {
         if (rows.length >= 200) return;
         const full = path.join(dir, entry.name);
         const rel = relativeInsideWorkspace(context.workspace, full);
+        if (isButlerStatePath(rel)) continue;
         rows.push(`${entry.isDirectory() ? "dir " : "file"} ${rel}`);
         if (recursive && entry.isDirectory() && rows.length < 200) walk(full);
       }
@@ -133,6 +161,9 @@ export const fsWriteTool: ToolDefinition = {
       const relative = relativeInsideWorkspace(context.workspace, pathname);
       if (isButlerStatePath(relative)) {
         return { tier: "T3", reason: "the write targets Butler runtime state", refusal: "fs.write cannot modify Butler runtime state; it holds the audit transcripts" };
+      }
+      if (isControlFile(relative)) {
+        return { tier: "T3", reason: "the write targets a workspace control file (Butler config or git metadata)" };
       }
       const exists = statSync(pathname, { throwIfNoEntry: false }) !== undefined;
       return { tier: exists ? "T2" : "T1", reason: exists ? "overwrites an existing file" : "creates a new file" };

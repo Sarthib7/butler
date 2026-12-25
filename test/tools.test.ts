@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { JsonObject } from "../src/core/canonical.js";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { bashTool } from "../src/tools/bash.js";
 import { desktopFocusedElementTool, desktopMouseClickTool, desktopMouseDragTool, desktopMouseMoveTool, desktopKeyPressTool, desktopMenuBarTool, desktopMenuClickTool, desktopMousePositionTool, desktopPressElementTool, desktopScrollTool, desktopTypeTextTool, desktopUiTreeTool, MacDesktopDriver, resolveMacAppName } from "../src/tools/desktop.js";
+import { browserScreenshotTool, ELEMENT_HELPERS } from "../src/tools/browser.js";
 import { toolsByName, validateToolArgs } from "../src/tools/registry.js";
 import { fsListTool, fsReadTool, fsWriteTool } from "../src/tools/files.js";
 import { runProcess } from "../src/tools/process.js";
@@ -248,5 +249,116 @@ test("fs.read reads only up to maxBytes and reports total size and truncation", 
     assert.equal(result.data?.truncated, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function stubElement(tagName: string, attributes: Record<string, string>): unknown {
+  return { tagName, getAttribute: (name: string) => attributes[name.toLowerCase()] ?? null };
+}
+
+test("page-supplied role cannot mask credential fields (V7)", () => {
+  const butlerRoleFor = new Function(`${ELEMENT_HELPERS}\nreturn butlerRoleFor;`)() as (el: unknown) => string;
+  assert.equal(butlerRoleFor(stubElement("INPUT", { type: "password", role: "textbox", "aria-label": "Search" })), "password");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { type: "text", autocomplete: "current-password", role: "textbox" })), "password");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { autocomplete: "one-time-code", role: "combobox" })), "password");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { autocomplete: "cc-csc" })), "password");
+  assert.equal(butlerRoleFor(stubElement("TEXTAREA", { autocomplete: "new-password", role: "textbox" })), "password");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { type: "text", role: "textbox" })), "textbox");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { type: "text" })), "textbox");
+  assert.equal(butlerRoleFor(stubElement("INPUT", { role: "switch" })), "switch");
+  assert.equal(butlerRoleFor(stubElement("BUTTON", {})), "button");
+  assert.equal(butlerRoleFor(stubElement("A", {})), "link");
+});
+
+test("browser.screenshot is T2, guards overwrites, and refuses runtime state (V6)", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-screenshot-"));
+  try {
+    const workspace = assertWorkspace(root);
+    let calls = 0;
+    const ctx: ToolContext = {
+      workspace,
+      browser: {
+        ...browserStub(),
+        screenshot: async (relativePath?: string) => {
+          calls += 1;
+          return { path: relativePath ?? "screenshots/x.png", bytes: 3 };
+        },
+      },
+    };
+    assert.equal(browserScreenshotTool.tier, "T2");
+    validateToolArgs(browserScreenshotTool, {});
+    validateToolArgs(browserScreenshotTool, { path: "shots/a.png", overwrite: true });
+    assert.throws(() => browserScreenshotTool.validate({ path: "a.png", overwrite: "yes" }), /overwrite must be boolean/);
+    const stateRisk = await browserScreenshotTool.risk!({ path: ".butler/browser-profile/shot.png" }, ctx);
+    assert.equal(stateRisk.tier, "T3");
+    assert.match(stateRisk.refusal ?? "", /runtime state/);
+    await assert.rejects(() => browserScreenshotTool.execute({ path: ".butler/browser-profile/shot.png" }, ctx), /runtime state/);
+    writeFileSync(path.join(workspace, "kernel.ts"), "source");
+    const existingRisk = await browserScreenshotTool.risk!({ path: "kernel.ts" }, ctx);
+    assert.equal(existingRisk.tier, "T2");
+    assert.equal(existingRisk.refusal, undefined);
+    await assert.rejects(() => browserScreenshotTool.execute({ path: "kernel.ts" }, ctx), /overwrite:true/);
+    assert.equal(calls, 0);
+    assert.equal(readFileSync(path.join(workspace, "kernel.ts"), "utf8"), "source");
+    await browserScreenshotTool.execute({ path: "kernel.ts", overwrite: true }, ctx);
+    assert.equal(calls, 1);
+    const freshRisk = await browserScreenshotTool.risk!({ path: "shots/new.png" }, ctx);
+    assert.equal(freshRisk.tier, "T2");
+    assert.equal(freshRisk.refusal, undefined);
+    const defaultRisk = await browserScreenshotTool.risk!({}, ctx);
+    assert.equal(defaultRisk.tier, "T2");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fs.read and fs.list refuse Butler runtime state (V16)", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-state-read-"));
+  try {
+    const workspace = assertWorkspace(root);
+    const ctx = context(workspace);
+    mkdirSync(path.join(workspace, ".butler", "transcripts"), { recursive: true });
+    writeFileSync(path.join(workspace, ".butler", "transcripts", "t.jsonl"), "session cookie bytes");
+    writeFileSync(path.join(workspace, "notes.txt"), "ok");
+    const readRisk = await fsReadTool.risk!({ path: ".butler/transcripts/t.jsonl" }, ctx);
+    assert.equal(readRisk.tier, "T3");
+    assert.match(readRisk.refusal ?? "", /runtime state/);
+    await assert.rejects(() => fsReadTool.execute({ path: ".butler/transcripts/t.jsonl" }, ctx), /runtime state/);
+    const listRisk = await fsListTool.risk!({ path: ".butler" }, ctx);
+    assert.equal(listRisk.tier, "T3");
+    assert.match(listRisk.refusal ?? "", /runtime state/);
+    await assert.rejects(() => fsListTool.execute({ path: ".butler", recursive: true }, ctx), /runtime state/);
+    const plainRisk = await fsReadTool.risk!({ path: "notes.txt" }, ctx);
+    assert.equal(plainRisk.tier, "T0");
+    assert.equal(plainRisk.refusal, undefined);
+    const recursive = await fsListTool.execute({ recursive: true }, ctx);
+    assert.match(recursive.content, /notes\.txt/);
+    assert.doesNotMatch(recursive.content, /\.butler/);
+    assert.equal((await fsReadTool.execute({ path: "notes.txt" }, ctx)).content, "ok");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fs.write grades control-file writes T3, before they exist and after (V17)", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-control-write-"));
+  try {
+    const workspace = assertWorkspace(root);
+    const ctx = context(workspace);
+    for (const target of ["butler.config.json", ".git", ".git/config", ".git/hooks/pre-commit", "vendor/lib/.git/config", "sub/butler.config.json"]) {
+      const risk = await fsWriteTool.risk!({ path: target, content: "{}" }, ctx);
+      assert.equal(risk.tier, "T3", target);
+      assert.equal(risk.refusal, undefined, target);
+    }
+    writeFileSync(path.join(workspace, "butler.config.json"), "{}");
+    assert.equal((await fsWriteTool.risk!({ path: "butler.config.json", content: "{}" }, ctx)).tier, "T3");
+    assert.equal((await fsWriteTool.risk!({ path: "notes/new.md", content: "x" }, ctx)).tier, "T1");
+    writeFileSync(path.join(workspace, "existing.md"), "old");
+    assert.equal((await fsWriteTool.risk!({ path: "existing.md", content: "x" }, ctx)).tier, "T2");
+    const state = await fsWriteTool.risk!({ path: ".butler/authority.json", content: "x" }, ctx);
+    assert.equal(state.tier, "T3");
+    assert.match(state.refusal ?? "", /runtime state/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

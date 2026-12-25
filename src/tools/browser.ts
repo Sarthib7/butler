@@ -317,7 +317,7 @@ export async function launchOrAttachBrowser(profileDir: string, headless = false
 const INTERACTIVE_SELECTOR = "a,button,input,textarea,select,summary,[role],[onclick]";
 const SNAPSHOT_ARRAY_SCRIPT = `[...document.querySelectorAll(${JSON.stringify(INTERACTIVE_SELECTOR)})].slice(0, ${SNAPSHOT_LIMIT * 2})`;
 
-const ELEMENT_HELPERS = `
+export const ELEMENT_HELPERS = `
   const butlerLabelFor = (el) => {
     const aria = el.getAttribute('aria-label');
     if (aria) return aria.trim();
@@ -329,19 +329,21 @@ const ELEMENT_HELPERS = `
     if (parentLabel) return parentLabel.innerText.trim();
     return String(el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || el.value || el.getAttribute('href') || el.tagName).trim();
   };
+  // Credential status comes from the input type and autocomplete attributes BEFORE any
+  // page-supplied role attribute is honored, so an attacker page cannot disguise a
+  // password or card field as a plain textbox with role="textbox".
   const butlerRoleFor = (el) => {
     const tag = el.tagName.toLowerCase();
     const inputType = (el.getAttribute('type') || '').toLowerCase();
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const credential = inputType === 'password' || ac === 'current-password' || ac === 'new-password' || ac === 'one-time-code' || ac.indexOf('cc-') === 0;
+    if ((tag === 'input' || tag === 'textarea') && credential) return 'password';
     let role = (el.getAttribute('role') || '').toLowerCase();
     if (!role) {
       if (tag === 'a') role = 'link';
       else if (tag === 'button' || inputType === 'submit' || inputType === 'button') role = 'button';
       else if (tag === 'select') role = 'combobox';
-      else if (tag === 'textarea' || tag === 'input') {
-        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-        const credential = inputType === 'password' || ac === 'current-password' || ac === 'new-password' || ac === 'one-time-code' || ac.indexOf('cc-') === 0;
-        role = credential ? 'password' : 'textbox';
-      }
+      else if (tag === 'textarea' || tag === 'input') role = 'textbox';
       else role = tag;
     }
     return role;
@@ -993,17 +995,44 @@ export const browserPressTool: ToolDefinition = {
 
 export const browserScreenshotTool: ToolDefinition = {
   name: "browser.screenshot",
-  description: "Capture a PNG screenshot into the workspace and return its path.",
-  tier: "T0",
+  description: "Capture a PNG screenshot into the workspace and return its path. Existing files require overwrite:true.",
+  tier: "T2",
   schema: {
     type: "object",
     additionalProperties: false,
-    properties: { path: { type: "string" } },
+    properties: { path: { type: "string" }, overwrite: { type: "boolean" } },
   },
-  validate: (args) => void optionalString(args, "path"),
+  validate(args) {
+    optionalString(args, "path");
+    if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new TypeError("overwrite must be boolean");
+  },
+  risk(args, context) {
+    const output = optionalString(args, "path");
+    if (output === undefined) return { tier: "T2", reason: "writes a timestamped image into the workspace" };
+    try {
+      const pathname = resolveInsideWorkspace(context.workspace, output);
+      const relative = relativeInsideWorkspace(context.workspace, pathname);
+      if (isButlerStatePath(relative)) {
+        return { tier: "T3", reason: "the screenshot targets Butler runtime state", refusal: "screenshots cannot be written into Butler runtime state; it holds the audit transcripts" };
+      }
+      return { tier: "T2", reason: existsSync(pathname) ? "overwrites an existing file" : "writes an image file into the workspace" };
+    } catch {
+      return { tier: "T2", reason: "screenshot target could not be resolved" };
+    }
+  },
   readback: () => "Capture a browser screenshot",
   async execute(args, context): Promise<ToolResult> {
-    const data = await context.browser.screenshot(optionalString(args, "path"));
+    const output = optionalString(args, "path");
+    if (output !== undefined) {
+      const pathname = resolveInsideWorkspace(context.workspace, output);
+      if (isButlerStatePath(relativeInsideWorkspace(context.workspace, pathname))) {
+        throw new Error("screenshots cannot be written into Butler runtime state");
+      }
+      if (existsSync(pathname) && args.overwrite !== true) {
+        throw new Error("file exists; pass overwrite:true to replace it");
+      }
+    }
+    const data = await context.browser.screenshot(output);
     return { content: `screenshot saved to ${String(data.path)}`, data };
   },
 };
