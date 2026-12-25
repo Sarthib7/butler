@@ -11,7 +11,6 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v7
-        with:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -28,7 +27,6 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v7
-        with:
       - name: Typecheck and run HUD Swift check suites
         run: |
           set -euo pipefail
@@ -55,7 +53,6 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v7
-        with:
       - name: Shell syntax check
         run: |
           bash -n macos/ButlerHUD/package-release.sh
