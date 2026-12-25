@@ -170,8 +170,28 @@ func postMotion(_ point: CGPoint, from previous: CGPoint, type: CGEventType) -> 
   return true
 }
 
-func glide(from start: CGPoint, to target: CGPoint, duration: Double, post: (CGPoint, CGPoint) -> Bool) -> Bool {
-  let interval = 0.008
+let easeInOutCubic: (Double) -> Double = { t in
+  t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+}
+
+// Minimum-jerk profile: smooth acceleration and deceleration, like a hand-tracked cursor.
+let easeMinimumJerk: (Double) -> Double = { t in
+  10 * pow(t, 3) - 15 * pow(t, 4) + 6 * pow(t, 5)
+}
+
+// S4: BUTLER_MOTION=0 disables interpolated travel (instant warp) for tests/headless.
+func motionEnabled() -> Bool {
+  ProcessInfo.processInfo.environment["BUTLER_MOTION"] != "0"
+}
+
+// Skydive-feel pacing: short hops stay snappy, long travel is distance-scaled, capped at 400 ms.
+func naturalMoveDurationMs(_ distance: Double) -> Double {
+  guard distance >= 40 else { return 90 }
+  return min(400, 180 + min(220, distance / 12))
+}
+
+func glide(from start: CGPoint, to target: CGPoint, duration: Double, interval: Double = 0.008,
+           ease: (Double) -> Double = easeInOutCubic, post: (CGPoint, CGPoint) -> Bool) -> Bool {
   let startedAt = ProcessInfo.processInfo.systemUptime
   var elapsed = 0.0
   var tick = 1.0
@@ -182,7 +202,7 @@ func glide(from start: CGPoint, to target: CGPoint, duration: Double, post: (CGP
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
     elapsed = min(duration, max(next, ProcessInfo.processInfo.systemUptime - startedAt))
     let t = duration == 0 ? 1 : elapsed / duration
-    let ratio = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    let ratio = ease(t)
     let pt = CGPoint(x: start.x + (target.x - start.x) * ratio, y: start.y + (target.y - start.y) * ratio)
     guard post(pt, previous) else { return false }
     previous = pt
@@ -191,12 +211,13 @@ func glide(from start: CGPoint, to target: CGPoint, duration: Double, post: (CGP
   return true
 }
 
-func smoothMove(to target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoint) {
+func smoothMove(to target: CGPoint) -> (start: CGPoint, end: CGPoint) {
   requirePostAccess()
   guard insideActiveDisplay(target) else { fail("point is outside the active displays") }
   let start = cursorPosition()
-  let duration = Double(min(5000, max(0, durationMs))) / 1000
-  guard glide(from: start, to: target, duration: duration, post: {
+  let distance = hypot(target.x - start.x, target.y - start.y)
+  let duration = motionEnabled() ? naturalMoveDurationMs(distance) / 1000 : 0
+  guard glide(from: start, to: target, duration: duration, interval: 1.0 / 120.0, ease: easeMinimumJerk, post: {
     postMotion($0, from: $1, type: .mouseMoved)
   }) else { fail("could not move cursor") }
   Thread.sleep(forTimeInterval: 0.025)
@@ -224,7 +245,7 @@ func dragAlong(_ points: [CGPoint], durationMs: Int) -> MouseActionOut {
     return poll(&input, 1, 0) != 0
   }
   let first = points[0]
-  let moved = smoothMove(to: first, durationMs: 120)
+  let moved = smoothMove(to: first)
   guard !cancelled() else { fail("drag cancelled") }
   guard abs(moved.end.x - first.x) <= 3, abs(moved.end.y - first.y) <= 3 else {
     fail("cursor did not reach the first drag point")
@@ -256,12 +277,12 @@ func dragAlong(_ points: [CGPoint], durationMs: Int) -> MouseActionOut {
   return MouseActionOut(start: PointOut(x: first.x, y: first.y), end: PointOut(x: end.x, y: end.y), method: "drag")
 }
 
-func clickAt(_ target: CGPoint, durationMs: Int) -> (start: CGPoint, end: CGPoint) {
-  let moved = smoothMove(to: target, durationMs: durationMs)
+func clickAt(_ target: CGPoint) -> (start: CGPoint, end: CGPoint) {
+  let moved = smoothMove(to: target)
   if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: target, mouseButton: .left) {
     down.post(tap: .cghidEventTap)
   }
-  Thread.sleep(forTimeInterval: 0.035)
+  Thread.sleep(forTimeInterval: 0.12) // S4: 120 ms press dwell
   if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: target, mouseButton: .left) {
     up.post(tap: .cghidEventTap)
   }
@@ -571,17 +592,17 @@ case "position":
   emitJson(PointOut(x: pt.x, y: pt.y))
 
 case "move":
-  guard args.count >= 4, let x = Double(args[1]), let y = Double(args[2]), let dur = Int(args[3]) else {
+  guard args.count >= 4, let x = Double(args[1]), let y = Double(args[2]), Int(args[3]) != nil else {
     fail("usage: butler-ax move <x> <y> <durationMs>")
   }
-  let res = smoothMove(to: CGPoint(x: x, y: y), durationMs: dur)
+  let res = smoothMove(to: CGPoint(x: x, y: y))
   emitJson(MouseActionOut(start: PointOut(x: res.start.x, y: res.start.y), end: PointOut(x: res.end.x, y: res.end.y), method: "move"))
 
 case "click":
-  guard args.count >= 4, let x = Double(args[1]), let y = Double(args[2]), let dur = Int(args[3]) else {
+  guard args.count >= 4, let x = Double(args[1]), let y = Double(args[2]), Int(args[3]) != nil else {
     fail("usage: butler-ax click <x> <y> <durationMs>")
   }
-  let res = clickAt(CGPoint(x: x, y: y), durationMs: dur)
+  let res = clickAt(CGPoint(x: x, y: y))
   emitJson(MouseActionOut(start: PointOut(x: res.start.x, y: res.start.y), end: PointOut(x: res.end.x, y: res.end.y), method: "click"))
 
 case "drag":
@@ -611,7 +632,6 @@ case "press":
   guard rawRef.hasPrefix("@e"), let index = Int(rawRef.dropFirst(2)), index >= 1, rawRef == "@e\(index)" else {
     fail("invalid element ref: \(rawRef)")
   }
-  let dur = args.count >= 3 ? (Int(args[2]) ?? 260) : 260
   let collected = collectElements(maxItems: max(index, 40))
   let stale = "stale element ref @e\(index): UI changed; run desktop.ui_tree again"
   guard index <= collected.elements.count else {
@@ -622,15 +642,15 @@ case "press":
   let target = CGPoint(x: Double(meta.x), y: Double(meta.y))
   let focusRoles: Set<String> = ["TextArea", "TextField", "SearchField", "ComboBox"]
   if focusRoles.contains(meta.role) {
-    let clicked = clickAt(target, durationMs: dur)
+    let clicked = clickAt(target)
     emitJson(MouseActionOut(start: PointOut(x: clicked.start.x, y: clicked.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
   } else {
-    let moved = smoothMove(to: target, durationMs: dur)
+    let moved = smoothMove(to: target)
     let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
     if err == .success {
       emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: moved.end.x, y: moved.end.y), method: "AXPress"))
     } else {
-      let clicked = clickAt(target, durationMs: 0)
+      let clicked = clickAt(target)
       emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
     }
   }
