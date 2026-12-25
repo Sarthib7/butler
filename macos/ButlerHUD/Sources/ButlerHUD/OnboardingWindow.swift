@@ -274,7 +274,7 @@ private struct SetupProvider: View {
     case .lmStudio: "Default: http://localhost:1234/v1 · no key needed"
     case .lemonade: "Default: http://localhost:13305/v1 · no key needed"
     case .custom: "Local example: http://127.0.0.1:11434/v1"
-    case .openai, .anthropic: ""
+    case .openai, .anthropic, .deepseek: ""
     }
   }
 
@@ -282,7 +282,7 @@ private struct SetupProvider: View {
     GlassCard {
       VStack(alignment: .leading, spacing: 10) {
         Label("Choose where your AI runs", systemImage: "desktopcomputer").font(.system(size: 13, weight: .semibold))
-        GlassSegments(values: [ButlerProvider.ollama, .lmStudio, .lemonade, .openai, .anthropic, .custom], selection: $provider, title: \.displayName)
+        GlassSegments(values: [ButlerProvider.ollama, .lmStudio, .lemonade, .openai, .anthropic, .deepseek, .custom], selection: $provider, title: \.displayName)
           .accessibilityLabel("Provider")
         if provider.usesEditableEndpoint && CustomEndpoint(endpoint)?.isLoopback == true {
           Text("For privacy, run a downloaded model on this Mac. Start its server, then choose Refresh models. Avoid cloud models if you want requests to stay local.")

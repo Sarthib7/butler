@@ -5,6 +5,7 @@ import Security
 enum ButlerProvider: String, CaseIterable, Identifiable {
   case openai
   case anthropic
+  case deepseek
   case ollama
   case lmStudio
   case lemonade
@@ -15,6 +16,7 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "OpenAI"
     case .anthropic: "Anthropic"
+    case .deepseek: "DeepSeek"
     case .ollama: "Ollama"
     case .lmStudio: "LM Studio"
     case .lemonade: "Lemonade"
@@ -25,6 +27,7 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "OPENAI_API_KEY"
     case .anthropic: "ANTHROPIC_API_KEY"
+    case .deepseek: "DEEPSEEK_API_KEY"
     case .ollama: "OLLAMA_API_KEY"
     case .lmStudio: "LMSTUDIO_API_KEY"
     case .lemonade: "LEMONADE_API_KEY"
@@ -36,6 +39,7 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: "https://api.openai.com/v1"
     case .anthropic: "https://api.anthropic.com"
+    case .deepseek: "https://api.deepseek.com"
     case .ollama: "http://localhost:11434/v1"
     case .lmStudio: "http://localhost:1234/v1"
     case .lemonade: "http://localhost:13305/v1"
@@ -47,13 +51,14 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"]
     case .anthropic: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
+    case .deepseek: ["deepseek-flash", "deepseek-chat"]
     case .ollama, .lmStudio, .lemonade, .custom: []
     }
   }
   var usesEditableEndpoint: Bool {
     switch self {
     case .ollama, .lmStudio, .lemonade, .custom: true
-    case .openai, .anthropic: false
+    case .openai, .anthropic, .deepseek: false
     }
   }
   var endpointDefaultsKey: String? {
@@ -62,13 +67,13 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     case .lmStudio: "lmStudioBaseURL"
     case .lemonade: "lemonadeBaseURL"
     case .custom: "customBaseURL"
-    case .openai, .anthropic: nil
+    case .openai, .anthropic, .deepseek: nil
     }
   }
 
   func requiresAPIKey(at baseURL: String) -> Bool {
     switch self {
-    case .openai, .anthropic: return true
+    case .openai, .anthropic, .deepseek: return true
     case .ollama, .lmStudio, .lemonade, .custom:
       return CustomEndpoint(baseURL)?.isLoopback != true
     }
@@ -167,7 +172,7 @@ final class AppSettings {
     case .lmStudio: lmStudioBaseURL
     case .lemonade: lemonadeBaseURL
     case .custom: customBaseURL
-    case .openai, .anthropic: provider.defaultBaseURL
+    case .openai, .anthropic, .deepseek: provider.defaultBaseURL
     }
   }
 
@@ -177,7 +182,7 @@ final class AppSettings {
     case .lmStudio: lmStudioBaseURL = value
     case .lemonade: lemonadeBaseURL = value
     case .custom: customBaseURL = value
-    case .openai, .anthropic: break
+    case .openai, .anthropic, .deepseek: break
     }
   }
 

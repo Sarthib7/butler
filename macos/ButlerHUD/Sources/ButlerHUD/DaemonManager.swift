@@ -147,7 +147,7 @@ final class DaemonManager {
     let model = settings.effectiveModel
     let baseURL: String?
     switch provider {
-    case .openai: baseURL = settings.effectiveBaseURL
+    case .openai, .deepseek: baseURL = settings.effectiveBaseURL
     case .anthropic: baseURL = nil
     case .ollama, .lmStudio, .lemonade, .custom:
       guard let endpoint = CustomEndpoint(settings.effectiveBaseURL) else {
