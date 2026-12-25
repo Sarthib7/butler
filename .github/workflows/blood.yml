@@ -55,6 +55,8 @@ jobs:
           "$HOME/.local/blood/blood" --version
       # main_tests.blood and motion_tests.blood are pure: neither provides `Cg`,
       # so no test can reach CoreGraphics/WindowServer and all run on Linux.
+      # butler-capture's CG-using test is @target(os:"macos") and skipped on Linux,
+      # so its pure tests run here too.
       - name: Blood check
         if: steps.pkg.outputs.present == 'true'
         run: blood check
@@ -67,6 +69,21 @@ jobs:
         if: steps.pkg.outputs.present == 'true'
         run: blood test
         working-directory: blood/butler-native
+      - name: Blood check (butler-capture)
+        if: steps.pkg.outputs.present == 'true'
+        run: |
+          [ -f blood/butler-capture/package.blood ] || { echo "butler-capture not present; skipping"; exit 0; }
+          cd blood/butler-capture && blood check
+      - name: Blood lint (butler-capture)
+        if: steps.pkg.outputs.present == 'true'
+        run: |
+          [ -f blood/butler-capture/package.blood ] || exit 0
+          cd blood/butler-capture && blood lint
+      - name: Blood test (butler-capture)
+        if: steps.pkg.outputs.present == 'true'
+        run: |
+          [ -f blood/butler-capture/package.blood ] || exit 0
+          cd blood/butler-capture && blood test
 
   blood-macos:
     # macOS runners are not available for this account on push; dispatch manually.
