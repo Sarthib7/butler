@@ -6,10 +6,15 @@ export interface ProviderToolCall {
   args: JsonObject;
 }
 
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image"; mediaType: string; data: string };
+
 export type ChatMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ContentPart[] }
   | { role: "assistant"; content: string | null; toolCalls: ProviderToolCall[] }
-  | { role: "tool"; toolCallId: string; name: string; content: string };
+  | { role: "tool"; toolCallId: string; name: string; content: string | ContentPart[] };
 
 export interface ProviderTool {
   name: string;

@@ -192,3 +192,109 @@ test("createProvider from the nativ preset chats locally without an auth header"
     assert.equal(response.content, "hello");
   });
 });
+
+test("OpenAI-compatible provider emits image parts as data-URL image_url content", async () => {
+  let body: Record<string, unknown> = {};
+  const messages: ChatMessage[] = [
+    { role: "user", content: "plain" },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "look at this" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=" },
+      ],
+    },
+    {
+      role: "tool",
+      toolCallId: "t9",
+      name: "desktop__screenshot",
+      content: [
+        { type: "text", text: "status: executed" },
+        { type: "image", mediaType: "image/jpeg", data: "dGh1bQ==" },
+      ],
+    },
+  ];
+  await withFetch(
+    async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response('{"choices":[{"message":{"content":"ok"}}]}', { status: 200 });
+    },
+    async () => new OpenAiCompatibleProvider({ type: "openai-compatible", baseUrl: "http://local/v1", model: "m" })
+      .chat({ model: "m", messages, tools: [] }),
+  );
+  const sent = body.messages as Array<Record<string, unknown>>;
+  assert.equal(sent[0]?.content, "plain");
+  const parts = sent[1]?.content as Array<Record<string, unknown>>;
+  assert.deepEqual(parts[0], { type: "text", text: "look at this" });
+  assert.deepEqual(parts[1], { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } });
+  const toolParts = sent[2]?.content as Array<Record<string, unknown>>;
+  assert.equal((toolParts[1]?.image_url as Record<string, unknown>).url, "data:image/jpeg;base64,dGh1bQ==");
+});
+
+test("Anthropic provider emits image parts as base64 image sources in user and tool_result blocks", async () => {
+  const apiKeyEnv = "BUTLER_TEST_IMAGE_KEY";
+  process.env[apiKeyEnv] = "test-key";
+  let body: Record<string, unknown> = {};
+  const messages: ChatMessage[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "screen?" },
+        { type: "image", mediaType: "image/png", data: "aW1nZ3g=" },
+      ],
+    },
+    { role: "assistant", content: "capturing", toolCalls: [{ id: "t1", name: "desktop__screenshot", args: {} }] },
+    {
+      role: "tool",
+      toolCallId: "t1",
+      name: "desktop__screenshot",
+      content: [
+        { type: "text", text: "status: executed" },
+        { type: "image", mediaType: "image/png", data: "aW1nZ3k=" },
+      ],
+    },
+  ];
+  await withFetch(
+    async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response('{"content":[{"type":"text","text":"seen"}]}', { status: 200 });
+    },
+    async () => new AnthropicProvider({ type: "anthropic", baseUrl: "http://local/v1", model: "m", apiKeyEnv })
+      .chat({ model: "m", messages, tools: [] }),
+  );
+  delete process.env[apiKeyEnv];
+  const sent = body.messages as Array<Record<string, unknown>>;
+  const userBlocks = sent[0]?.content as Array<Record<string, unknown>>;
+  const imageBlock = userBlocks.find((block) => block.type === "image");
+  assert.deepEqual(imageBlock?.source, { type: "base64", media_type: "image/png", data: "aW1nZ3g=" });
+  const toolResult = sent.at(-1)?.content as Array<Record<string, unknown>>;
+  assert.equal(toolResult[0]?.type, "tool_result");
+  const nested = toolResult[0]?.content as Array<Record<string, unknown>>;
+  assert.deepEqual(nested[0], { type: "text", text: "status: executed" });
+  assert.equal(nested[1]?.type, "image");
+  assert.deepEqual((nested[1]?.source as Record<string, unknown>).media_type, "image/png");
+});
+
+test("Anthropic provider keeps string-content user and tool_result blocks unchanged", async () => {
+  const apiKeyEnv = "BUTLER_TEST_STRING_KEY";
+  process.env[apiKeyEnv] = "test-key";
+  let body: Record<string, unknown> = {};
+  const messages: ChatMessage[] = [
+    { role: "user", content: "plain ask" },
+    { role: "assistant", content: null, toolCalls: [{ id: "s1", name: "fs__read", args: { path: "x" } }] },
+    { role: "tool", toolCallId: "s1", name: "fs__read", content: "file data" },
+  ];
+  await withFetch(
+    async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response('{"content":[{"type":"text","text":"ok"}]}', { status: 200 });
+    },
+    async () => new AnthropicProvider({ type: "anthropic", baseUrl: "http://local/v1", model: "m", apiKeyEnv })
+      .chat({ model: "m", messages, tools: [] }),
+  );
+  delete process.env[apiKeyEnv];
+  const sent = body.messages as Array<Record<string, unknown>>;
+  const toolResult = sent.at(-1)?.content as Array<Record<string, unknown>>;
+  assert.equal(toolResult[0]?.type, "tool_result");
+  assert.equal(toolResult[0]?.content, "file data");
+});
