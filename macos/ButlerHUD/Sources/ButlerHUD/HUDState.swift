@@ -411,7 +411,6 @@ final class HUDState {
   }
 
   func showDone(_ message: String) {
-    locked = false
     setPhase(.done(Self.conciseReply(message)))
     speakReply(message)
   }
@@ -431,6 +430,11 @@ final class HUDState {
 
   private func speakReply(_ message: String) {
     guard speaker.enabled else {
+      if locked {
+        // Locked conversations keep taking follow-ups even with voice replies off.
+        beginListeningTurn()
+        return
+      }
       if inConversation { inConversation = false }
       onEdgeGlowChanged?(.off)
       return
@@ -438,8 +442,9 @@ final class HUDState {
     if inConversation {
       onEdgeGlowChanged?(.listening)
       let replyPhase = phase
+      let replyLocked = locked
       speakWithMicClosed(message) { state in
-        guard state.phase == replyPhase else { return }
+        guard state.phase == replyPhase, state.locked == replyLocked else { return }
         state.beginListeningTurn()
       }
     } else {

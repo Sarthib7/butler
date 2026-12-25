@@ -109,13 +109,24 @@ struct HudLockInChecks {
       precondition(glows.last == .off, "Esc must turn the glow off")
     }
 
-    // Task completion auto-releases the lock (never leave a hot mic).
+    // Locked completion keeps the lock and resumes listening for follow-ups.
     do {
       let s = makeState()
+      var glows: [EdgeGlowMode] = []
+      s.onEdgeGlowChanged = { glows.append($0) }
       s.lockIn()
       precondition(s.locked)
       s.showDone("All set")
-      precondition(!s.locked, "Task completion must auto-release the lock")
+      precondition(s.locked, "Task completion must keep the lock for follow-ups")
+      precondition(s.inConversation, "Follow-ups must keep the conversation open")
+      precondition(s.phase == .listening, "With speech off the next listening turn starts immediately")
+      precondition(glows.last == .listening, "Edge glow must return to listening")
+      s.showDone("Second done")
+      s.showDone("Third done")
+      precondition(s.locked && s.phase == .listening, "Repeated follow-ups must keep the lock")
+      s.takeOver()
+      precondition(!s.locked && s.phase == .idle && !s.inConversation, "Esc must still end everything")
+      precondition(glows.last == .off, "Esc must turn the glow off")
     }
 
     // Error auto-releases the lock.
@@ -137,6 +148,6 @@ struct HudLockInChecks {
       precondition(s.phase == .idle, "Stop must return to idle")
     }
 
-    print("HUD lock-in: double-tap lock, talk preservation, and auto-release checks passed")
+    print("HUD lock-in: double-tap lock, talk preservation, follow-up resume, and release checks passed")
   }
 }
