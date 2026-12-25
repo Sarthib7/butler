@@ -1,3 +1,5 @@
+import type { Target } from "../core/kernel.js";
+
 export type DesktopExecContext = { workspace: string; signal?: AbortSignal };
 export type OpenAppResult = { app: string; window?: string };
 export type MousePoint = { x: number; y: number };
@@ -27,6 +29,7 @@ export interface DesktopDriver {
   scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void>;
   uiTree(maxElements: number, context: DesktopExecContext): Promise<UiTreeResult>;
   focusedElement(context: DesktopExecContext): Promise<FocusedElementResult>;
+  lookup(ref: string, context: DesktopExecContext): Target | undefined;
   pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData>;
   menuBar(maxItems: number, context: DesktopExecContext): Promise<MenuBarResult>;
   menuClick(menu: string, item: string, context: DesktopExecContext): Promise<void>;
