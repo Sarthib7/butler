@@ -560,6 +560,23 @@ private struct SetupVoice: View {
   }
 }
 
+private struct SetupLogRetention: View {
+  @Bindable var settings: AppSettings
+
+  var body: some View {
+    GlassCard {
+      VStack(alignment: .leading, spacing: 8) {
+        Label("Keep logs for", systemImage: "doc.text").font(.system(size: 13, weight: .semibold))
+        GlassSegments(values: LogRetention.allCases, selection: $settings.logRetention, title: \.displayName)
+          .accessibilityLabel("Keep logs for")
+        Text("Logs stay on this Mac. Choosing a finite window deletes Butler log files older than that window; transcripts are never deleted. Keep forever deletes nothing.")
+          .font(.system(size: 11)).foregroundStyle(ButlerGlass.muted)
+      }
+      .font(.system(size: 11, weight: .medium))
+    }
+  }
+}
+
 private struct SetupFooter: View {
   let error: String?
   let started: Bool
@@ -698,6 +715,7 @@ private struct OnboardingForm: View {
             .disabled(daemon.status == .starting)
           SetupPermissions(granted: granted, refresh: refreshPermissions)
           SetupVoice(settings: settings, speaker: speaker)
+          SetupLogRetention(settings: settings)
           Text("Butler keeps task history on this Mac until you remove it. Apps and websites may still send or sync data.")
             .font(.system(size: 11)).foregroundStyle(ButlerGlass.muted)
         }
