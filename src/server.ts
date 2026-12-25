@@ -10,7 +10,7 @@ import { publicToolSpecs } from "./tools/registry.js";
 import { isProviderReady, NoModelError, NoProviderError } from "./providers/index.js";
 import { providerHttpFailure, providerNetworkFailure } from "./providers/types.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const BODY_LIMIT = 1024 * 1024;
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
