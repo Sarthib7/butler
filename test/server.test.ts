@@ -389,7 +389,7 @@ test("provider routes require the token and attach only loopback servers", async
     assert.equal(initialBody.provider.baseUrl, config.provider.baseUrl);
     assert.equal(initialBody.provider.model, config.provider.model);
     assert.equal(initialBody.provider.apiKeyEnv, "TEST_CLOUD_KEY");
-    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://api.openai.com/v1" }) });
+    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://inference.example.com/v1" }) });
     assert.equal(remote.status, 400);
     const remoteBody = (await remote.json()) as { error: { code: string } };
     assert.equal(remoteBody.error.code, "invalid_request");
@@ -528,7 +528,7 @@ test("provider attach enforces the remote-provider flag and the apiKeyEnv allowl
     const secretEnv = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKeyEnv: "AWS_SECRET_ACCESS_KEY" }) });
     assert.equal(secretEnv.status, 400);
     assert.match(((await secretEnv.json()) as { error: { message: string } }).error.message, /apiKeyEnv/);
-    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://api.openai.com/v1" }) });
+    const remote = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "https://inference.example.com/v1" }) });
     assert.equal(remote.status, 400);
     const allowed = await fetch(`${base}/v1/provider`, { method: "POST", headers, body: JSON.stringify({ baseUrl: "http://127.0.0.1:9/v1", apiKeyEnv: "LOCAL_API_KEY" }) });
     assert.equal(allowed.status, 200);

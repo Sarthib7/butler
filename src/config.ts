@@ -4,6 +4,7 @@ import type { ProviderConfig } from "./providers/types.js";
 import { providerConfigFromEnv } from "./providers/index.js";
 import { assertWorkspace } from "./core/workspace.js";
 import { isLoopbackBaseUrl } from "./runtime/localProviders.js";
+import { presetForBaseUrl } from "./providers/catalog.js";
 
 const API_KEY_ENV_PATTERN = /^(?:[A-Za-z0-9_]+_API_KEY|BUTLER_[A-Za-z0-9_]+)$/;
 
@@ -32,13 +33,17 @@ function isPlainHttpUrl(raw: string): boolean {
   return (url.protocol === "http:" || url.protocol === "https:") && url.username === "" && url.password === "";
 }
 
-/** Loopback provider URLs are always allowed; remote ones only with the explicit opt-in flag (audit V4). */
+/**
+ * Loopback provider URLs and URLs that exactly match a catalog preset are always allowed; any other
+ * remote URL needs the explicit opt-in flag (audit V4). Presets are reviewed endpoints, so naming one
+ * is not the same as pointing the agent at an arbitrary host.
+ */
 export function assertProviderBaseUrl(raw: string): void {
   if (!isPlainHttpUrl(raw)) {
     throw new TypeError(`provider.baseUrl must be a plain http(s) URL without credentials: "${raw}"`);
   }
-  if (!isLoopbackBaseUrl(raw) && !remoteProvidersAllowed()) {
-    throw new TypeError(`provider.baseUrl "${raw}" is not loopback; remote providers require BUTLER_ALLOW_REMOTE_PROVIDER=1`);
+  if (!isLoopbackBaseUrl(raw) && !presetForBaseUrl(raw) && !remoteProvidersAllowed()) {
+    throw new TypeError(`provider.baseUrl "${raw}" is neither loopback nor a catalog preset; remote providers require BUTLER_ALLOW_REMOTE_PROVIDER=1`);
   }
 }
 

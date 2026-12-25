@@ -6,6 +6,7 @@ import { assertApiKeyEnvName, assertProviderBaseUrl, type ButlerConfig } from ".
 import { assertWorkspace } from "../core/workspace.js";
 import { createProvider } from "../providers/index.js";
 import type { ProviderConfig } from "../providers/types.js";
+import { missingPresetKeyEnv, probePowerSource, presetById } from "../providers/catalog.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
@@ -54,7 +55,9 @@ export interface ProviderSnapshot {
 }
 
 export interface AttachProviderInput {
-  baseUrl: string;
+  baseUrl?: string;
+  /** Catalog preset id (see providers/catalog.ts). Takes precedence over baseUrl. */
+  presetId?: string;
   model?: string;
   apiKeyEnv?: string;
 }
@@ -200,7 +203,29 @@ export class ButlerService {
     return { type, baseUrl, model, ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}) };
   }
 
-  attachProvider(input: AttachProviderInput): ProviderSnapshot {
+  async attachProvider(input: AttachProviderInput, fetchImpl?: typeof fetch): Promise<ProviderSnapshot> {
+    if (typeof input?.presetId === "string" && input.presetId !== "") {
+      const preset = presetById(input.presetId);
+      if (!preset) throw new TypeError(`unknown presetId "${input.presetId}"`);
+      // Preset attach is catalog-driven: apiKeyEnv comes from the preset, callers cannot override it.
+      if (typeof input.model !== "string" || input.model === "") throw new TypeError("model must be a non-empty string");
+      const missingKey = missingPresetKeyEnv(preset);
+      if (missingKey) throw new TypeError(`missing key: ${missingKey}`);
+      // Probe before mutating so a dead endpoint never replaces the current provider (audit V4).
+      await probePowerSource(preset, fetchImpl ?? fetch);
+      const next: ProviderConfig = {
+        ...this.config.provider,
+        type: preset.type,
+        baseUrl: preset.baseUrl,
+        model: input.model,
+      };
+      // A keyless preset must never inherit the previous provider's key variable.
+      if (preset.apiKeyEnv) next.apiKeyEnv = preset.apiKeyEnv;
+      else delete next.apiKeyEnv;
+      this.config.provider = next;
+      return this.providerSnapshot();
+    }
+
     if (typeof input?.baseUrl !== "string") throw new TypeError("baseUrl must be a string");
     // Loopback only, unless the operator explicitly opted into remote providers (audit V4).
     assertProviderBaseUrl(input.baseUrl);
