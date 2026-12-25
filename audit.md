@@ -5,7 +5,14 @@ Branch: `feat/landing-page`, base `0c794c4`, dirty working tree
 Scope: full repository, read-only audit
 Confidence gate: >= 8/10 (daily mode)
 Provenance tags: `[VERIFIED]` = exact code read or local check run; `[INFERRED]` = reasoned, not executed.
-Status: in progress, target 20 tickets.
+Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
+
+## Execution status (2026-12-25)
+
+- Batch includes 23 tickets across 4 lanes; V9 and V15 are deferred.
+- Lane branches and clean worktrees exist for lanes 1–4, based on `feat/landing-page` at `7daa7c7`.
+- Blocker: all 4 lane subagents failed with "Free usage limit reached"; no lane edits or PRs yet.
+- Approved policy: opt-in remote provider via `BUTLER_ALLOW_REMOTE_PROVIDER=1`; `apiKeyEnv` limited to `*_API_KEY` or `BUTLER_*`; V20 stdin key redesign; V23 abort ad-hoc signing.
 
 ## Index
 
