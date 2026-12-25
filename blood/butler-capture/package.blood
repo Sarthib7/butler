@@ -13,7 +13,7 @@ Package {
     version: "0.1.0"
     entry: "butler_capture.main"
     toolchain: "0.0.23"
-    caps: [.Clock, .Process, .Scheduler, .Stdio]
+    caps: [.Clock, .Env, .Process, .Scheduler, .Stdio]
     ffi: Ffi {
         symbols: [
             "butler_capture_jpeg_props",

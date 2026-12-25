@@ -15,9 +15,9 @@ priv fn fake_jpeg(seed: u64, n: u64) -> Vec<u8> {
     v
 }
 
-/// The error message `parse_args` answered, or a sentinel when it accepted the line.
-priv fn arg_err(line: str) -> str {
-    match parse_args(line) {
+/// The error message `parse_argv` answered, or a sentinel when it accepted the words.
+priv fn arg_err(args: [str]) -> str {
+    match parse_argv(args) {
         .Err(m) => m,
         .Ok(_) => "<accepted>",
     }
@@ -99,10 +99,21 @@ test "frame_line has the NDJSON wire shape" {
     assert checked
 }
 
-test "parse_args accepts in-range settings" {
-    match parse_args("{\"fps\":2,\"maxWidth\":640,\"quality\":0.3}") {
+test "parse_argv accepts the daemon's argv form and the range boundaries" {
+    match parse_argv(["stream", "2", "1280", "0.7"]) {
         .Ok(cfg) => {
             assert cfg.fps == 2
+            assert cfg.max_width == 1280
+            assert cfg.quality == 0.7
+        }
+        .Err(m) => {
+            let _ = m
+            assert false
+        }
+    }
+    match parse_argv(["stream", "1", "640", "0.3"]) {
+        .Ok(cfg) => {
+            assert cfg.fps == 1
             assert cfg.max_width == 640
             assert cfg.quality == 0.3
         }
@@ -111,8 +122,12 @@ test "parse_args accepts in-range settings" {
             assert false
         }
     }
-    match parse_args("{\"fps\":4,\"maxWidth\":1920,\"quality\":0.95}") {
-        .Ok(cfg) => assert cfg.fps == 4,
+    match parse_argv(["stream", "4", "1920", "0.95"]) {
+        .Ok(cfg) => {
+            assert cfg.fps == 4
+            assert cfg.max_width == 1920
+            assert cfg.quality == 0.95
+        }
         .Err(m) => {
             let _ = m
             assert false
@@ -120,27 +135,32 @@ test "parse_args accepts in-range settings" {
     }
 }
 
-test "parse_args rejects out-of-range and malformed arguments" {
-    assert arg_err("{\"fps\":9,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
-    assert arg_err("{\"fps\":0,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
-    assert arg_err("{\"fps\":2.5,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
-    assert arg_err("{\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
-    assert arg_err("{\"fps\":1,\"maxWidth\":639,\"quality\":0.5}") == MSG_MAX_WIDTH
-    assert arg_err("{\"fps\":1,\"maxWidth\":1921,\"quality\":0.5}") == MSG_MAX_WIDTH
-    assert arg_err("{\"fps\":1,\"quality\":0.5}") == MSG_MAX_WIDTH
-    assert arg_err("{\"fps\":1,\"maxWidth\":1280,\"quality\":0.96}") == MSG_QUALITY
-    assert arg_err("{\"fps\":1,\"maxWidth\":1280,\"quality\":0.29}") == MSG_QUALITY
-    assert arg_err("{\"fps\":1,\"maxWidth\":1280}") == MSG_QUALITY
-    assert arg_err("not json") == MSG_ARGS
-    assert arg_err("[1,2]") == MSG_ARGS
-    assert arg_err("") == MSG_ARGS
+test "parse_argv rejects a wrong subcommand or argument count with MSG_ARGS" {
+    assert arg_err([]) == MSG_ARGS
+    assert arg_err(["stream"]) == MSG_ARGS
+    assert arg_err(["stream", "2", "1280"]) == MSG_ARGS
+    assert arg_err(["stream", "2", "1280", "0.7", "extra"]) == MSG_ARGS
+    assert arg_err(["capture", "2", "1280", "0.7"]) == MSG_ARGS
+    assert arg_err(["2", "1280", "0.7"]) == MSG_ARGS
 }
 
-test "first_line and has_newline frame the stdin argument read" {
-    assert first_line("{\"fps\":1}\nrest") == "{\"fps\":1}"
-    assert first_line("no newline") == "no newline"
-    assert has_newline(std.bytes.of_str("a\nb").view_of())
-    assert !has_newline(std.bytes.of_str("ab").view_of())
+test "parse_argv rejects out-of-range values with the field messages" {
+    assert arg_err(["stream", "9", "1280", "0.7"]) == MSG_FPS
+    assert arg_err(["stream", "0", "1280", "0.7"]) == MSG_FPS
+    assert arg_err(["stream", "-1", "1280", "0.7"]) == MSG_FPS
+    assert arg_err(["stream", "2", "100", "0.7"]) == MSG_MAX_WIDTH
+    assert arg_err(["stream", "2", "639", "0.7"]) == MSG_MAX_WIDTH
+    assert arg_err(["stream", "2", "1921", "0.7"]) == MSG_MAX_WIDTH
+    assert arg_err(["stream", "2", "1280", "0.99"]) == MSG_QUALITY
+    assert arg_err(["stream", "2", "1280", "0.29"]) == MSG_QUALITY
+}
+
+test "parse_argv rejects non-numeric words with MSG_ARGS" {
+    assert arg_err(["stream", "abc", "1280", "0.7"]) == MSG_ARGS
+    assert arg_err(["stream", "2.5", "1280", "0.7"]) == MSG_ARGS
+    assert arg_err(["stream", "2", "wide", "0.7"]) == MSG_ARGS
+    assert arg_err(["stream", "2", "1280", "high"]) == MSG_ARGS
+    assert arg_err(["stream", "", "1280", "0.7"]) == MSG_ARGS
 }
 
 test "stream reports the permission error as JSON and exits 2" {
