@@ -79,9 +79,14 @@ test("powerSourcesView reports key presence as a boolean and never the value", (
       const serialized = JSON.stringify(view);
       assert.ok(!serialized.includes(SECRET), "the view must never contain key material");
       assert.ok(!serialized.includes(SECRET.slice(0, 8)), "the view must never contain a key prefix");
+      const allowed = ["apiKeyEnv", "baseUrl", "id", "keyFound", "label", "local", "sampleModels", "type"];
       for (const entry of view) {
-        assert.deepEqual(Object.keys(entry).sort(), ["baseUrl", "id", "keyFound", "label", "local", "sampleModels", "type"]);
+        for (const key of Object.keys(entry)) assert.ok(allowed.includes(key), `unexpected view key: ${key}`);
       }
+      // apiKeyEnv carries the variable NAME so the UI can say "needs X" without a hardcoded map; never the value.
+      assert.equal(byId.get("openai")?.apiKeyEnv, "OPENAI_API_KEY");
+      assert.equal(byId.get("anthropic")?.apiKeyEnv, "ANTHROPIC_API_KEY");
+      assert.equal(byId.get("ollama")?.apiKeyEnv, undefined); // local presets have no key env
     });
   });
 });

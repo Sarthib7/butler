@@ -103,6 +103,12 @@ Local AI means your Mac processes requests instead of sending them to an online 
 
 **Building from this source?** Setup offers the three providers by name. Choose yours, click **Refresh models**, and select your downloaded model. You can also start speaking from the menu bar with **Talk to Butler**. These changes aren’t in the v0.1.7 download.
 
+### Power sources
+
+Butler is model-agnostic: run it on your own cloud keys or on a local model server. The setup console lists every built-in power source — OpenAI (`OPENAI_API_KEY`), Anthropic (`ANTHROPIC_API_KEY`), and DeepSeek (`DEEPSEEK_API_KEY`) in the cloud, plus Ollama, LM Studio, and Nativ on loopback. Each row shows whether the key's environment variable is set; type a model id and click **Switch**. Butler health-probes the endpoint first and only switches when it responds, so a dead endpoint never replaces your current provider. Keys stay in the environment: config, API, and dashboard only ever handle the variable *name* (`apiKeyEnv`), never the key itself. Local servers you already run are detected by the **Model** card below the picker.
+
+The picker switches the *running* daemon; what Butler boots with comes from `butler.config.json` or the environment — `BUTLER_PROVIDER=nativ` (with optional `BUTLER_PROVIDER_BASE_URL`, `BUTLER_MODEL`, `BUTLER_PROVIDER_API_KEY_ENV`) selects the starting power source at launch.
+
 ### Run locally with Nativ
 
 Start the [Nativ](https://runnativ.ai) server, which serves an OpenAI-compatible API at `http://127.0.0.1:8080/v1`. Then run this from the repo:
@@ -311,6 +317,8 @@ All routes except `/health` require `Authorization: Bearer $BUTLER_TOKEN`:
 - `GET /v1/approvals` - List pending approvals
 - `POST /v1/approvals/<digest>` - Approve or deny (`{"approve":true}` for T2; add `"confirmation":"<first-8-of-digest>"` for T3)
 - `POST /v1/tools/call` - Invoke one tool directly through the kernel
+- `GET /v1/power-sources` - List the built-in power-source catalog with per-preset key presence (boolean only) and the current provider
+- `POST /v1/provider` - Attach a provider (`{"presetId":"anthropic","model":"..."}` for catalog presets, or `{"baseUrl":"http://127.0.0.1:..."}` for loopback); preset attaches are health-probed and return 502 `provider_unreachable` on failure
 - `GET /v1/transcripts/<id>` - Read a task transcript
 
 </details>
