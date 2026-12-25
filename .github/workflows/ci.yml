@@ -46,10 +46,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: TruffleHog secret scan (filesystem; go-git cannot open SHA-256 repos)
-        uses: trufflesecurity/trufflehog@main
-        with:
-          path: ./
-          extra_args: --only-verified
+        run: |
+          curl -sSL -o /tmp/th.tar.gz https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_linux_amd64.tar.gz
+          tar -xzf /tmp/th.tar.gz -C /tmp
+          /tmp/trufflehog filesystem "$GITHUB_WORKSPACE" --only-verified --fail
 
   release-signing:
     runs-on: ubuntu-latest
@@ -65,8 +65,7 @@ jobs:
           STUB="$(mktemp -d "${TMPDIR:-/tmp}/security-stub.XXXXXX")"
           printf '#!/bin/sh\nexit 0\n' > "$STUB/security"
           chmod +x "$STUB/security"
-          out="$(env -u CODESIGN_IDENTITY PATH="$STUB:/usr/bin:/bin" bash macos/ButlerHUD/package-release.sh 2>&1)"
-          code=$?
+          out="$(env -u CODESIGN_IDENTITY PATH="$STUB:/usr/bin:/bin" bash macos/ButlerHUD/package-release.sh 2>&1)" && code=0 || code=$?
           rm -rf -- "$STUB"
           echo "$out"
           if [[ $code -eq 0 ]]; then
