@@ -5,6 +5,7 @@ import type { JsonObject } from "./core/canonical.js";
 import type { ButlerConfig } from "./config.js";
 import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace } from "./runtime/service.js";
 import { detectLocalServers } from "./runtime/localProviders.js";
+import { powerSourcesView, ProviderHealthError } from "./providers/catalog.js";
 import { publicToolSpecs } from "./tools/registry.js";
 
 const VERSION = "0.1.7";
@@ -236,19 +237,40 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         sendJson(res, 200, { provider: service.providerSnapshot() });
         return;
       }
-      if (req.method === "POST" && url.pathname === "/v1/provider") {
+      if (req.method === "GET" && url.pathname === "/v1/power-sources") {
+        sendJson(res, 200, { sources: powerSourcesView(), current: service.providerSnapshot() });
+        return;
+      }
+      // /v1/provider/attach is the alias the setup UI posts preset attaches to.
+      if (req.method === "POST" && (url.pathname === "/v1/provider" || url.pathname === "/v1/provider/attach")) {
         const body = await readJson(req);
         if ("apiKey" in body) {
           sendError(res, 400, "invalid_request", "do not send API keys to Butler; use apiKeyEnv in config");
           return;
         }
         for (const key of Object.keys(body)) {
-          if (key !== "baseUrl" && key !== "model" && key !== "apiKeyEnv") {
-            sendError(res, 400, "invalid_request", `provider accepts only {baseUrl, model?, apiKeyEnv?}; unknown key: ${key}`);
+          if (key !== "baseUrl" && key !== "model" && key !== "apiKeyEnv" && key !== "presetId") {
+            sendError(res, 400, "invalid_request", `provider accepts only {baseUrl | presetId, model?, apiKeyEnv?}; unknown key: ${key}`);
             return;
           }
         }
-        if (typeof body.baseUrl !== "string") {
+        const presetId = typeof body.presetId === "string" && body.presetId !== "" ? body.presetId : undefined;
+        if (body.presetId !== undefined && typeof body.presetId !== "string") {
+          sendError(res, 400, "invalid_request", "presetId must be a string");
+          return;
+        }
+        if (presetId !== undefined) {
+          // A catalog preset carries its own endpoint and key variable; caller overrides are rejected.
+          if ("baseUrl" in body) {
+            sendError(res, 400, "invalid_request", "presetId and baseUrl are mutually exclusive");
+            return;
+          }
+          if ("apiKeyEnv" in body) {
+            sendError(res, 400, "invalid_request", "presetId attach uses the preset's apiKeyEnv; do not send apiKeyEnv");
+            return;
+          }
+        }
+        if (presetId === undefined && typeof body.baseUrl !== "string") {
           sendError(res, 400, "invalid_request", "baseUrl must be a string");
           return;
         }
@@ -261,13 +283,21 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           return;
         }
         try {
-          const provider = service.attachProvider({
-            baseUrl: body.baseUrl,
-            ...(typeof body.model === "string" ? { model: body.model } : {}),
-            ...(typeof body.apiKeyEnv === "string" ? { apiKeyEnv: body.apiKeyEnv } : {}),
-          });
+          const provider = await service.attachProvider(
+            presetId !== undefined
+              ? { presetId, ...(typeof body.model === "string" ? { model: body.model } : {}) }
+              : {
+                  baseUrl: body.baseUrl as string,
+                  ...(typeof body.model === "string" ? { model: body.model } : {}),
+                  ...(typeof body.apiKeyEnv === "string" ? { apiKeyEnv: body.apiKeyEnv } : {}),
+                },
+          );
           sendJson(res, 200, { provider });
         } catch (error) {
+          if (error instanceof ProviderHealthError) {
+            sendError(res, 502, "provider_unreachable", error.message);
+            return;
+          }
           if (error instanceof TypeError) {
             sendError(res, 400, "invalid_request", error.message);
             return;
