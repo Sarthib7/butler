@@ -83,6 +83,14 @@ input,select{background:#0f1115;color:#e8eaf0;border:1px solid #384153;border-ra
 label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
 .row{display:flex;gap:10px;align-items:center}.grow{flex:1}
 .server{border-top:1px solid var(--rim);padding:10px 0;display:flex;gap:12px;align-items:center}.server .grow{min-width:0}.server .mono{min-height:16px}
+.badge{border:1px solid var(--rim);border-radius:99px;padding:1px 8px;font-size:11px;color:var(--muted);white-space:nowrap}
+.badge.current{color:var(--cyan);border-color:var(--cyan)}
+.server.active{border-left:2px solid var(--cyan);padding-left:10px}
+.models{font-size:12px;color:var(--muted)}
+.k-ok{font-size:12px;color:var(--emerald)}.k-warn{font-size:12px;color:var(--amber)}.k-local{font-size:12px;color:var(--muted)}
+.status.error{color:var(--rose)}
+.ctl{display:flex;gap:8px;align-items:center}.ctl input{width:180px}
+button:disabled{opacity:.45;cursor:not-allowed}button:disabled:hover{color:#fff;border-color:var(--rim)}
 .tier{font-weight:700;font-size:12px}.T0,.T1{color:var(--emerald)}.T2{color:var(--amber)}.T3{color:var(--rose)}
 table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px 6px;border-bottom:1px solid var(--rim);vertical-align:top}
 .status{font-size:12px;color:var(--muted);min-height:16px;margin-top:8px}
@@ -99,6 +107,12 @@ kbd{display:inline-grid;place-items:center;color:#c4ccd1;font:13px -apple-system
 <span class="pill" id="health">checking</span>
 </header>
 <main>
+<section class="card full">
+<h2>Power source</h2>
+<p class="mono">Cloud presets run on your own API keys — Butler only reads the key's environment variable name, never the key. Local servers you already run appear below.</p>
+<div id="powerSources" role="list">loading…</div>
+<div class="status" id="powerStatus" role="status" aria-live="polite"></div>
+</section>
 <section class="card">
 <h2>Model</h2>
 <div class="mono" id="providerLine">loading…</div>
@@ -135,6 +149,38 @@ function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className
 async function api(path,opts){const r=await fetch(path,{...opts,headers:authHeaders()});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error&&j.error.message||r.statusText);return j}
 async function loadHealth(){try{const r=await fetch('/health');const j=await r.json();document.getElementById('health').textContent='v'+j.version}catch(e){document.getElementById('health').textContent='offline'}}
 async function loadProvider(){try{const j=await api('/v1/provider');const p=j.provider;document.getElementById('providerLine').textContent=p.baseUrl+' · '+p.model+(p.apiKeyEnv?' · key: '+p.apiKeyEnv:' · no key')}catch(e){document.getElementById('providerLine').textContent=e.message}}
+async function loadPowerSources(){
+ const root=document.getElementById('powerSources');
+ try{const j=await api('/v1/power-sources');const cur=j.current||{};root.innerHTML='';
+  for(const s of j.sources){
+   const active=s.baseUrl===cur.baseUrl;
+   const row=el('div','server'+(active?' active':''));row.setAttribute('role','listitem');
+   const g=el('div','grow');
+   const head=el('div','row');head.appendChild(el('strong','',s.label));head.appendChild(el('span','badge',s.type));
+   if(active)head.appendChild(el('span','badge current','current'));
+   g.appendChild(head);
+   g.appendChild(el('div','mono',s.baseUrl));
+   g.appendChild(el('div','models',s.sampleModels.length?'e.g. '+s.sampleModels.join(', '):'bring your own model id'));
+   const env=s.apiKeyEnv||'';
+   g.appendChild(el('div',s.local?'k-local':(s.keyFound?'k-ok':'k-warn'),s.local?'local — no key':(s.keyFound?'key ready':'needs '+env)));
+   const model=el('input');model.type='text';model.placeholder='model id';
+   model.value=active&&cur.model?cur.model:(s.sampleModels[0]||'');
+   model.setAttribute('aria-label',s.label+' model');
+   const b=el('button','','Switch');
+   b.setAttribute('aria-label','Switch power source to '+s.label);
+   if(!s.keyFound&&!s.local){b.disabled=true;b.title='Set '+env+' in the Butler daemon environment, then restart it'}
+   b.onclick=()=>switchPower(s,model.value.trim());
+   const ctl=el('div','ctl');ctl.appendChild(model);ctl.appendChild(b);
+   row.appendChild(g);row.appendChild(ctl);root.appendChild(row)}}
+ catch(e){root.textContent=e.message}
+}
+async function switchPower(s,model){
+ const st=document.getElementById('powerStatus');st.className='status';st.textContent='probing '+s.label+'…';
+ try{
+  await api('/v1/provider',{method:'POST',body:JSON.stringify(model?{presetId:s.id,model}:{presetId:s.id})});
+  st.textContent='switched to '+s.label+(model?' · '+model:'');loadProvider();loadPowerSources()}
+ catch(e){st.className='status error';st.textContent=e.message}
+}
 async function detect(){
  const s=document.getElementById('providerStatus');s.textContent='scanning loopback…';
  try{const j=await api('/v1/local-providers');const root=document.getElementById('servers');root.innerHTML='';s.textContent=j.servers.length?j.servers.length+' local server(s) found':'No local servers detected';
@@ -166,7 +212,7 @@ async function loadTools(){
   for(const t of j.tools){const row=el('div','tool');row.appendChild(el('span','tier '+t.tier,t.tier));row.appendChild(el('span','',t.name));row.appendChild(el('span','',t.description));root.appendChild(row);
    const o=document.createElement('option');o.value=t.name;o.textContent=t.name;sel.appendChild(o)}}catch(e){document.getElementById('tools').textContent=e.message}
 }
-loadHealth();loadProvider();loadAuthority();loadTools();
+loadHealth();loadProvider();loadPowerSources();loadAuthority();loadTools();
 </script>
 </body>
 </html>`;

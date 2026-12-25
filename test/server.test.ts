@@ -432,6 +432,32 @@ test("dashboard exposes the local model attach card", async () => {
   }
 });
 
+test("dashboard exposes the power-source picker wired to the catalog API", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-power-ui-"));
+  const handle = await startButlerServer({ ...defaultConfig(root), server: { host: "127.0.0.1", port: 0 } }, { token: "dash-token" });
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${handle.port}/`)).text();
+    // Section heading and the token-gated fetch wiring (api() adds the Bearer header).
+    assert.ok(body.includes("<h2>Power source</h2>"));
+    assert.ok(body.includes("api('/v1/power-sources')"));
+    assert.ok(body.includes("presetId:s.id"));
+    // Rows render as an ARIA list; status changes are announced; switch buttons are named per row.
+    assert.ok(body.includes('id="powerSources" role="list"'));
+    assert.ok(body.includes('id="powerStatus"'));
+    assert.ok(body.includes('aria-live="polite"'));
+    assert.ok(body.includes("Switch power source to "));
+    // Key-state vocabulary and the pointer down to the existing Local model card.
+    assert.ok(body.includes("key ready"));
+    assert.ok(body.includes("Local servers you already run appear below."));
+    // The picker sits above the Local model card, which stays intact.
+    assert.ok(body.includes("Detect local servers"));
+    assert.ok(body.indexOf("<h2>Power source</h2>") < body.indexOf("Detect local servers"));
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("empty or whitespace BUTLER_TOKEN never disables authentication", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "butler-server-token-"));
   const old = process.env.BUTLER_TOKEN;

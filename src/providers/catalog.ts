@@ -25,6 +25,7 @@ export interface PowerSourceView {
   local: boolean;
   sampleModels: string[];
   keyFound: boolean;
+  apiKeyEnv?: string;
 }
 
 export const POWER_SOURCES: PowerSourcePreset[] = [
@@ -132,6 +133,7 @@ export function powerSourcesView(): PowerSourceView[] {
     local: preset.local,
     sampleModels: [...preset.sampleModels],
     keyFound: keyFound(preset),
+    ...(preset.apiKeyEnv ? { apiKeyEnv: preset.apiKeyEnv } : {}),
   }));
 }
 
