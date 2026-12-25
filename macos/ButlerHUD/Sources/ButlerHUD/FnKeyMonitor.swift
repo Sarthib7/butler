@@ -10,9 +10,13 @@ final class FnKeyMonitor {
 
   private var comboArmed = false
   private var comboDirty = false
+  private var lastCleanReleaseAt: CFAbsoluteTime = 0
+  private let doubleTapWindow: CFAbsoluteTime = 0.35
 
   var onToggle: (@MainActor () -> Void)?
   var onEscapePressed: (@MainActor () -> Void)?
+  var onLockToggled: (@MainActor () -> Void)?
+  var now: @MainActor () -> CFAbsoluteTime = { CFAbsoluteTimeGetCurrent() }
 
   func start() {
     globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
@@ -56,7 +60,7 @@ final class FnKeyMonitor {
     }
   }
 
-  private func handleFlags(_ flags: NSEvent.ModifierFlags) {
+  func handleFlags(_ flags: NSEvent.ModifierFlags) {
     let fnDown = flags.contains(.function)
     let cmdOrCtrlDown = flags.contains(.command) || flags.contains(.control)
     let extraModifiers = !flags.intersection([.option, .shift]).isEmpty
@@ -75,7 +79,16 @@ final class FnKeyMonitor {
         comboArmed = false
         comboDirty = false
         if shouldFire {
-          onToggle?()
+          let releaseTime = now()
+          if lastCleanReleaseAt > 0 && releaseTime - lastCleanReleaseAt <= doubleTapWindow {
+            lastCleanReleaseAt = 0
+            onLockToggled?()
+          } else {
+            lastCleanReleaseAt = releaseTime
+            onToggle?()
+          }
+        } else {
+          lastCleanReleaseAt = 0
         }
       }
     }

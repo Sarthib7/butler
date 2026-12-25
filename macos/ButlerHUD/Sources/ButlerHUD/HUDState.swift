@@ -22,6 +22,7 @@ final class HUDState {
   var pendingApproval: ButlerApproval?
   var t3Confirmation: String = ""
   var daemonConnected: Bool = false
+  private(set) var locked: Bool = false
 
   private let client: ButlerClient
   private let voice: VoiceRecognizer
@@ -65,6 +66,7 @@ final class HUDState {
   }
 
   func toggleConversation() {
+    guard !locked else { return }
     if inConversation {
       endConversation()
     } else if showsReply {
@@ -94,6 +96,17 @@ final class HUDState {
       Task { _ = await client.stopTask(id: taskId) }
     }
     dismiss()
+  }
+
+  func lockIn() {
+    locked = true
+    if !inConversation {
+      startConversation()
+    } else if phase != .listening {
+      beginListeningTurn()
+    } else {
+      onEdgeGlowChanged?(.listening)
+    }
   }
 
   private func beginListeningTurn() {
@@ -212,6 +225,7 @@ final class HUDState {
   }
 
   func dismiss() {
+    locked = false
     resumeListeningTask?.cancel()
     pollTask?.cancel()
     pendingApproval = nil
@@ -376,12 +390,14 @@ final class HUDState {
     return truncated ? text + "…" : text
   }
 
-  private func showDone(_ message: String) {
+  func showDone(_ message: String) {
+    locked = false
     setPhase(.done(Self.conciseReply(message)))
     speakReply(message)
   }
 
-  private func showError(_ message: String) {
+  func showError(_ message: String) {
+    locked = false
     onCursorBadgeChanged?(.hidden)
     setPhase(.error(message))
     speakReply(message)
