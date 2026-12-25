@@ -249,6 +249,16 @@ struct HUDPillView: View {
               .lineLimit(3)
               .help(approval.readback)
 
+            if !state.approvalNotice.isEmpty {
+              Text(state.approvalNotice)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ButlerGlass.amber)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(state.approvalNotice)
+            }
+
             if approval.tier == "T3" {
               Text("Type \(prefix) to confirm this action.")
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -321,6 +331,8 @@ struct HUDPillView: View {
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .lineLimit(2)
+            .truncationMode(.tail)
+            .help(message)
             .frame(maxWidth: .infinity, alignment: .leading)
           Button {
             state.dismiss()
