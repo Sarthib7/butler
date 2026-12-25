@@ -141,6 +141,19 @@ struct CursorTriangleChecks {
     failed.assertHide(show: { true }, hide: { false })
     precondition(!failed.holdsHide, "Failed hide must not claim a hold")
 
-    print("Cursor triangle: tip anchoring, dart geometry, and hide/show balance checks passed")
+    // --- Launch drain: unconditional and bounded, even when every show fails ---
+    let fresh = CursorVisibilityTracker()
+    precondition(!fresh.holdsHide, "A fresh tracker must not claim a hide at launch")
+    var drainShows = 0
+    CursorVisibilityTracker.drainAtLaunch(show: {
+      drainShows += 1
+      return false
+    })
+    precondition(drainShows > 0,
+                 "Launch drain must be unconditional, got \(drainShows) shows")
+    precondition(drainShows <= 8,
+                 "Launch drain must be bounded and cannot spin forever, got \(drainShows) shows")
+
+    print("Cursor triangle: tip anchoring, dart geometry, hide/show balance, and launch drain checks passed")
   }
 }
