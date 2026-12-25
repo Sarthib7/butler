@@ -28,7 +28,19 @@ Last updated: 2026-12-25. Source: `anomalyco/hex` v3.9.1, branch `dev`, read via
 ## Deltas worth building (proposed, not approved)
 
 1. **Notch-aware island placement** — `safeAreaInsets`/auxiliary-area math on the screen under the pointer; 6 pt gap; fall back to today's top-center on non-notch displays.
-2. **Lock-in hands-free** — double-tap the activation combo locks listening; pill shows lock, glow stays lit; Esc or a second double-tap releases; auto-release on task end.
+2. **Lock-in hands-free** — double-tap the activation combo locks listening; pill shows lock, glow stays lit; a second double-tap unlocks. A locked conversation stays locked across tasks and resumes listening after each spoken reply so the user can give follow-ups; only Esc, an explicit unlock, stop, or an error releases it. (The earlier version of this recommendation said auto-release on task end, which was wrong and shipped as a defect — one command, then silence; corrected after user testing.)
 3. **Animation cost** — replace the always-on 60 Hz Timer with a `CVDisplayLink` ticking only while shown and animating (idle 250 ms), prewarm panels at alpha 0, springs on transitions rather than continuous repaint. Butler moves the cursor as well as glowing, so this matters more here than in Hex.
 
 Keep Butler's edge glow (Hex has none; it is the user's explicit ask) and its approval affordance — Hex's hover-reveal regions (`hover_lock.rs:1-5`) are the pattern to borrow for making the pill interactive during approval without stealing clicks from the frontmost app.
+
+## Logging and retention (studied 2026-12-25)
+
+- **Where logs live.** `<Application Support>/hex/logs`, holding exactly two single files: `process.log` and `live.ndjson` (`src/app_paths.rs:46-51`). Directory mode `0700`, file mode `0600`.
+- **Diagnostic logs have no time retention.** Trimming is by size only, in place: when a log passes 10 MiB it is cut back to 5 MiB, run hourly under a cross-process lock (`src/desktop/log_trim.rs:18-25`). Nothing ages out.
+- **Only the iOS typing log is day-addressable.** `TypingLogs/yyyy-MM-dd.ndjson`, 64 MB per day, kept 14 days (`ios/docs/typing-logs.md`) — the sole day-partitioned store in the repo.
+- **The user-facing retention enum belongs to dictation History, not logs.** `{Off, Day, Week (default), Month, Forever}` (`src/history.rs:57-66`), surfaced in General > History, with hard caps of 10,000 entries / 16 MiB (`src/history.rs:44-50`).
+- **Hex prunes silently.** The hourly log trim, a one-time `clear_old_logs` truncation (`src/desktop/log_trim.rs:47-67`), and History expiry checked every 60 s all run without asking. Its Week default deletes dictated history with no prompt.
+- **Redaction is structural, not optional.** `VoiceEvent::without_words()` clears the text/heard fields before anything is written (`src/desktop/events.rs:~410-421`), under an invariant that event logs never record dictated text, full URLs, or window titles.
+- **Reading logs without the app.** A `hex logs [--process] [-n N] [-f]` CLI tails the log files while the app is not running (`docs/cli.md`, `src/control/cli.rs`).
+
+**What Butler does differently.** Butler's log retention defaults to Keep forever and prunes only after the user explicitly picks a finite window, because `AGENTS.md` forbids automatic deletion without an explicit user decision — Hex's silent pruning and its Week default would both violate that rule. Butler does adopt Hex's structural redaction and its `0700`/`0600` permissions, and keeps day-addressable files so that a retention window is meaningful. Evidence came from raw GitHub fetches of branch `dev` (no local clone), so line numbers are approximate where marked.
