@@ -5,9 +5,10 @@ import type { JsonObject } from "./core/canonical.js";
 import type { ButlerConfig } from "./config.js";
 import { BrowserSpaceInUseError, ButlerService, InvalidBrowserSpaceError, parseBrowserSpace, type TaskRecord } from "./runtime/service.js";
 import { detectLocalServers } from "./runtime/localProviders.js";
-import { powerSourcesView, ProviderHealthError } from "./providers/catalog.js";
+import { powerSourcesView, ProviderHealthError, presetById } from "./providers/catalog.js";
 import { publicToolSpecs } from "./tools/registry.js";
 import { isProviderReady, NoModelError, NoProviderError } from "./providers/index.js";
+import { providerHttpFailure, providerNetworkFailure } from "./providers/types.js";
 
 const VERSION = "0.2.0";
 const BODY_LIMIT = 1024 * 1024;
@@ -18,8 +19,8 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
   res.end(body);
 }
 
-function sendError(res: ServerResponse, status: number, code: string, message: string): void {
-  sendJson(res, status, { error: { code, message } });
+function sendError(res: ServerResponse, status: number, code: string, message: string, hint?: string): void {
+  sendJson(res, status, { error: { code, message, ...(hint ? { hint } : {}) } });
 }
 
 function sendText(res: ServerResponse, status: number, body: string, contentType: string): void {
@@ -34,7 +35,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     req.on("data", (chunk: Buffer) => {
       bytes += chunk.byteLength;
       if (bytes > BODY_LIMIT) {
-        reject(new Error("request body is too large"));
+        reject(new BadRequestError("request body is too large", "Keep the request body under 1 MiB."));
         req.destroy();
         return;
       }
@@ -52,9 +53,9 @@ async function readJson(req: IncomingMessage): Promise<JsonObject> {
   try {
     parsed = JSON.parse(body);
   } catch {
-    throw new BadRequestError("request body must be valid JSON");
+    throw new BadRequestError("request body must be valid JSON", "Send a JSON object as the request body.");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BadRequestError("JSON body must be an object");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BadRequestError("JSON body must be an object", "Send a JSON object, not an array or a single value.");
   return parsed as JsonObject;
 }
 
@@ -147,7 +148,7 @@ const token=fragment.get('token')||sessionStorage.getItem('butler-token')||'';
 if(token)sessionStorage.setItem('butler-token',token);
 function authHeaders(){return {'authorization':'Bearer '+token,'content-type':'application/json'}}
 function el(tag,cls,text){const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x}
-async function api(path,opts){const r=await fetch(path,{...opts,headers:authHeaders()});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error&&j.error.message||r.statusText);return j}
+async function api(path,opts){const r=await fetch(path,{...opts,headers:authHeaders()});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error&&[j.error.message,j.error.hint].filter(Boolean).join(' ')||r.statusText);return j}
 async function loadHealth(){try{const r=await fetch('/health');const j=await r.json();document.getElementById('health').textContent='v'+j.version}catch(e){document.getElementById('health').textContent='offline'}}
 async function loadProvider(){try{const j=await api('/v1/provider');const p=j.provider;document.getElementById('providerLine').textContent=p.baseUrl?(p.baseUrl+' · '+(p.model||'no model picked yet')+(p.apiKeyEnv?' · key: '+p.apiKeyEnv:' · no key')):'No provider selected — pick a power source below, then choose a model.'}catch(e){document.getElementById('providerLine').textContent=e.message}}
 async function loadPowerSources(){
@@ -240,7 +241,11 @@ function resolveToken(explicit?: string): string {
   return typeof candidate === "string" && candidate.trim() !== "" ? candidate : randomUUID();
 }
 
-class BadRequestError extends Error {}
+class BadRequestError extends Error {
+  constructor(message: string, readonly hint?: string) {
+    super(message);
+  }
+}
 
 export interface ButlerServerHandle {
   server: Server;
@@ -269,7 +274,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         return;
       }
       if (!authenticated(req, token)) {
-        sendError(res, 401, "unauthorized", "missing or invalid Butler token");
+        sendError(res, 401, "unauthorized", "Missing or invalid Butler token.", "Send the token as 'Authorization: Bearer <token>' (from the Setup URL or BUTLER_TOKEN).");
         return;
       }
       if (req.method === "GET" && url.pathname === "/v1/tools") {
@@ -292,43 +297,51 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       if (req.method === "POST" && (url.pathname === "/v1/provider" || url.pathname === "/v1/provider/attach")) {
         const body = await readJson(req);
         if ("apiKey" in body) {
-          sendError(res, 400, "invalid_request", "do not send API keys to Butler; use apiKeyEnv in config");
+          sendError(res, 400, "invalid_request", "Butler never accepts raw API keys.", "Store the key in an environment variable and send its name as apiKeyEnv.");
           return;
         }
         for (const key of Object.keys(body)) {
           if (key !== "baseUrl" && key !== "model" && key !== "apiKeyEnv" && key !== "presetId") {
-            sendError(res, 400, "invalid_request", `provider accepts only {baseUrl | presetId, model?, apiKeyEnv?}; unknown key: ${key}`);
+            sendError(res, 400, "invalid_request", `Unknown field "${key}" in the provider request.`, "Send only baseUrl or presetId, plus optional model and apiKeyEnv.");
             return;
           }
         }
         const presetId = typeof body.presetId === "string" && body.presetId !== "" ? body.presetId : undefined;
         if (body.presetId !== undefined && typeof body.presetId !== "string") {
-          sendError(res, 400, "invalid_request", "presetId must be a string");
+          sendError(res, 400, "invalid_request", "presetId must be a string.", "Send a preset id as a string, e.g. \"openai\".");
           return;
         }
         if (presetId !== undefined) {
           // A catalog preset carries its own endpoint and key variable; caller overrides are rejected.
           if ("baseUrl" in body) {
-            sendError(res, 400, "invalid_request", "presetId and baseUrl are mutually exclusive");
+            sendError(res, 400, "invalid_request", "presetId and baseUrl cannot be combined.", "Send presetId alone (it carries its own endpoint), or baseUrl for a custom server.");
             return;
           }
           if ("apiKeyEnv" in body) {
-            sendError(res, 400, "invalid_request", "presetId attach uses the preset's apiKeyEnv; do not send apiKeyEnv");
+            sendError(res, 400, "invalid_request", "A preset carries its own API key variable.", "Remove apiKeyEnv; set the preset's key variable in the daemon environment instead.");
             return;
           }
         }
         if (presetId === undefined && typeof body.baseUrl !== "string") {
-          sendError(res, 400, "invalid_request", "baseUrl must be a string");
+          sendError(res, 400, "invalid_request", "baseUrl must be a string.", "Send an http(s) URL as a string, e.g. \"http://127.0.0.1:11434/v1\".");
           return;
         }
         if (body.model !== undefined && typeof body.model !== "string") {
-          sendError(res, 400, "invalid_request", "model must be a string");
+          sendError(res, 400, "invalid_request", "model must be a string.", "Send the model id as a string, e.g. \"gpt-4o\".");
           return;
         }
         if (body.apiKeyEnv !== undefined && typeof body.apiKeyEnv !== "string") {
-          sendError(res, 400, "invalid_request", "apiKeyEnv must be a string");
+          sendError(res, 400, "invalid_request", "apiKeyEnv must be a string.", "Send the environment variable name as a string, e.g. \"OPENAI_API_KEY\".");
           return;
         }
+        // Observe the probe's HTTP status so a failed attach says WHY (auth, endpoint,
+        // outage) instead of collapsing every failure into provider_unreachable.
+        let probeStatus: number | undefined;
+        const probeFetch: typeof fetch = async (input, init) => {
+          const response = await fetch(input, init);
+          probeStatus = response.status;
+          return response;
+        };
         try {
           const provider = await service.attachProvider(
             presetId !== undefined
@@ -338,15 +351,30 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
                   ...(typeof body.model === "string" ? { model: body.model } : {}),
                   ...(typeof body.apiKeyEnv === "string" ? { apiKeyEnv: body.apiKeyEnv } : {}),
                 },
+            probeFetch,
           );
           sendJson(res, 200, { provider });
         } catch (error) {
           if (error instanceof ProviderHealthError) {
-            sendError(res, 502, "provider_unreachable", error.message);
+            const preset = presetId !== undefined ? presetById(presetId) : undefined;
+            const failure = probeStatus === undefined
+              ? providerNetworkFailure(error)
+              : providerHttpFailure(probeStatus, preset?.type ?? "openai-compatible", preset?.apiKeyEnv);
+            sendError(res, failure.status, failure.code, failure.message, failure.hint);
             return;
           }
           if (error instanceof TypeError) {
-            sendError(res, 400, "invalid_request", error.message);
+            const missingKey = /^missing key: (\S+)$/.exec(error.message);
+            if (missingKey) {
+              sendError(res, 400, "invalid_request", `The API key variable ${missingKey[1]} is not set.`, `Set ${missingKey[1]} in the Butler daemon environment, then restart Butler.`);
+              return;
+            }
+            const unknownPreset = /^unknown presetId "(.+)"$/.exec(error.message);
+            if (unknownPreset) {
+              sendError(res, 400, "invalid_request", `Unknown power source "${unknownPreset[1]}".`, "Pick a preset id from GET /v1/power-sources, e.g. \"openai\" or \"ollama\".");
+              return;
+            }
+            sendError(res, 400, "invalid_request", error.message, "Fix the field named in the message and resend the request.");
             return;
           }
           throw error;
@@ -361,7 +389,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         const body = await readJson(req);
         const keys = Object.keys(body);
         if (keys.length !== 1 || keys[0] !== "autoT2" || typeof body.autoT2 !== "boolean") {
-          sendError(res, 400, "invalid_request", "authority accepts only {autoT2: boolean}");
+          sendError(res, 400, "invalid_request", "The authority request must contain only autoT2.", "Send {\"autoT2\": true} or {\"autoT2\": false}.");
           return;
         }
         sendJson(res, 200, { authority: service.authority.setAutoT2(body.autoT2) });
@@ -371,7 +399,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         const body = await readJson(req);
         const keys = Object.keys(body).sort();
         if (keys.length !== 2 || keys[0] !== "tier" || keys[1] !== "tool" || typeof body.tool !== "string" || typeof body.tier !== "string") {
-          sendError(res, 400, "invalid_request", "grant accepts only {tool, tier}");
+          sendError(res, 400, "invalid_request", "A grant needs exactly a tool and a tier.", "Send {\"tool\": \"<name>\", \"tier\": \"T1\" | \"T2\" | \"T3\"}.");
           return;
         }
         try {
@@ -379,7 +407,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           sendJson(res, 200, { grant: result.grant, created: result.created, authority: result.snapshot });
         } catch (error) {
           if (error instanceof TypeError) {
-            sendError(res, 400, "invalid_request", error.message);
+            sendError(res, 400, "invalid_request", error.message, "Use a known tool name and a tier of T1, T2, or T3.");
             return;
           }
           throw error;
@@ -395,7 +423,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       if (req.method === "POST" && url.pathname === "/v1/tools/call") {
         const body = await readJson(req);
         if (typeof body.tool !== "string") {
-          sendError(res, 400, "invalid_request", "tool must be a string");
+          sendError(res, 400, "invalid_request", "tool must be a string.", "Send the tool name as a string, e.g. \"fs.read\".");
           return;
         }
         const args = typeof body.args === "object" && body.args !== null && !Array.isArray(body.args) ? (body.args as JsonObject) : {};
@@ -406,11 +434,11 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       if (req.method === "POST" && url.pathname === "/v1/tasks") {
         const body = await readJson(req);
         if (typeof body.prompt !== "string" || body.prompt.trim().length === 0) {
-          sendError(res, 400, "invalid_request", "prompt must be a non-empty string");
+          sendError(res, 400, "invalid_request", "prompt must be a non-empty string.", "Put the instruction for Butler in the prompt field.");
           return;
         }
         if ("apiKey" in body) {
-          sendError(res, 400, "invalid_request", "do not send API keys to Butler; use apiKeyEnv in config");
+          sendError(res, 400, "invalid_request", "Butler never accepts raw API keys.", "Store the key in an environment variable and send its name as apiKeyEnv.");
           return;
         }
         const provider = typeof body.provider === "object" && body.provider !== null && !Array.isArray(body.provider) ? (body.provider as Record<string, unknown>) : undefined;
@@ -421,15 +449,15 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           }
         }
         if (body.maxSteps !== undefined && (typeof body.maxSteps !== "number" || !Number.isFinite(body.maxSteps))) {
-          sendError(res, 400, "invalid_request", "maxSteps must be a finite number");
+          sendError(res, 400, "invalid_request", "maxSteps must be a finite number.", "Send a whole number from 1 to 100.");
           return;
         }
         if (body.auto !== undefined && typeof body.auto !== "boolean") {
-          sendError(res, 400, "invalid_request", "auto must be a boolean");
+          sendError(res, 400, "invalid_request", "auto must be a boolean.", "Send true or false.");
           return;
         }
         if (body.live !== undefined && typeof body.live !== "boolean") {
-          sendError(res, 400, "invalid_request", "live must be a boolean");
+          sendError(res, 400, "invalid_request", "live must be a boolean.", "Send true or false.");
           return;
         }
         const browserSpace = parseBrowserSpace(body.browserSpace);
@@ -445,7 +473,9 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           });
         } catch (error) {
           if (error instanceof NoProviderError || error instanceof NoModelError) {
-            sendError(res, 409, error.code, error.message);
+            sendError(res, 409, error.code, error.message, error instanceof NoProviderError
+              ? "Open Setup, pick a power source, then choose a model."
+              : "Open Setup and choose a model for this provider.");
             return;
           }
           throw error;
@@ -462,7 +492,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         const id = taskMatch[1] as string;
         if (req.method === "GET" && !taskMatch[2]) {
           const task = service.getTask(id);
-          if (!task) sendError(res, 404, "not_found", "task not found");
+          if (!task) sendError(res, 404, "not_found", "Task not found.", "List tasks with GET /v1/tasks to find the right id.");
           else sendJson(res, 200, { task });
           return;
         }
@@ -487,7 +517,7 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
         const via = confirmation.length >= 8 && digest.startsWith(confirmation) ? "key" : "api";
         const pendingEntry = service.broker.list().find((entry) => entry.digest === digest);
         if (approved && pendingEntry?.tier === "T3" && via !== "key") {
-          sendError(res, 400, "confirmation_required", `T3 approval needs typed confirmation: send confirmation="${digest.slice(0, 8)}" in the request body`);
+          sendError(res, 400, "confirmation_required", "This T3 approval needs typed confirmation.", `Resend with confirmation="${digest.slice(0, 8)}" in the request body.`);
           return;
         }
         const ok = approved ? service.broker.approve(digest, via) : service.broker.decline(digest);
@@ -498,16 +528,17 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
       if (transcriptMatch && req.method === "GET") {
         const task = service.getTask(transcriptMatch[1] as string);
         if (!task?.transcriptPath) {
-          sendError(res, 404, "not_found", "transcript not found");
+          sendError(res, 404, "not_found", "Transcript not found.", "The task has not produced a transcript yet; check its status with GET /v1/tasks/<id>.");
           return;
         }
         sendText(res, 200, readFileSync(task.transcriptPath, "utf8"), "application/x-ndjson; charset=utf-8");
         return;
       }
-      sendError(res, 404, "not_found", "route not found");
+      sendError(res, 404, "not_found", "Route not found.", "Check the API path, e.g. /v1/tools or /v1/tasks.");
     } catch (error) {
-      if (error instanceof BadRequestError || error instanceof InvalidBrowserSpaceError) sendError(res, 400, "invalid_request", error.message);
-      else if (error instanceof BrowserSpaceInUseError) sendError(res, 409, "browser_space_in_use", error.message);
+      if (error instanceof BadRequestError) sendError(res, 400, "invalid_request", error.message, error.hint);
+      else if (error instanceof InvalidBrowserSpaceError) sendError(res, 400, "invalid_request", error.message, "Use 1-32 lowercase letters, digits, hyphens, or underscores.");
+      else if (error instanceof BrowserSpaceInUseError) sendError(res, 409, "browser_space_in_use", error.message, "Stop the task using that space, or choose a different browserSpace.");
       else {
         // Internal details (absolute paths, parser text) stay server-side; REST gets a fixed body (audit V10).
         console.error("[butler] internal server error:", error instanceof Error ? (error.stack ?? error.message) : String(error));
