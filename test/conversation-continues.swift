@@ -210,7 +210,9 @@ struct ConversationContinuesChecks {
     func makeState(url: URL) -> HUDState {
       let settings = AppSettings(defaults: defaults)
       let client = ButlerClient(endpoint: { ButlerEndpoint(url: url, token: "") })
-      return HUDState(client: client, voice: VoiceRecognizer(settings: settings), speaker: VoiceSpeaker())
+      let speaker = VoiceSpeaker()
+      speaker.volume = 0  // silent harness: TTS sequencing without audible output
+      return HUDState(client: client, voice: VoiceRecognizer(settings: settings), speaker: speaker)
     }
 
     let daemon = ScriptedDaemon()
@@ -240,8 +242,9 @@ struct ConversationContinuesChecks {
       precondition(s.phase == .idle && !s.inConversation, "Stopping must not resume")
     }
 
-    // ---- Menu entry, speech on: the reply speaks with the mic CLOSED, and only
-    // the speech completion reopens the mic. Real poll terminal branch -> showDone. ----
+    // ---- Menu entry, speech on: a barge-in mic stays hot while the task runs, but the
+    // reply speaks with the mic CLOSED and only speech completion reopens listening.
+    // Real poll terminal branch -> showDone. ----
     do {
       daemon.configure(terminalAfter: 1, finalText: "All set. Your taco shopping list is ready for you.")
       let s = makeState(url: daemon.url)
@@ -256,7 +259,7 @@ struct ConversationContinuesChecks {
       let submitAt = Date()
       s.submitPrompt("make a taco list")
       precondition(s.phase == .working, "Utterance must start working")
-      precondition(lastMicEvent(since: submitAt) == "stopped listening", "Submitting must close the mic")
+      try await waitFor("barge-in mic hot while the task runs") { lastMicEvent(since: submitAt) == "audioEngine started" }
 
       try await waitFor("reply shown via the real poll path") { isDone(s.phase) }
       precondition(s.inConversation, "Reply must keep the conversation open")

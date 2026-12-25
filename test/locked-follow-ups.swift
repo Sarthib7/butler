@@ -10,7 +10,9 @@ struct ConversationFollowUpChecks {
     func makeState() -> HUDState {
       let settings = AppSettings(defaults: defaults)
       let client = ButlerClient(endpoint: { ButlerEndpoint(url: ButlerEndpoint.localURL, token: "") })
-      return HUDState(client: client, voice: VoiceRecognizer(settings: settings), speaker: VoiceSpeaker())
+      let speaker = VoiceSpeaker()
+      speaker.volume = 0  // silent harness: TTS sequencing without audible output
+      return HUDState(client: client, voice: VoiceRecognizer(settings: settings), speaker: speaker)
     }
 
     // Every conversation continues: with speech off the reply is shown and the
