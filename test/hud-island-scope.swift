@@ -60,18 +60,18 @@ struct HudIslandScopeChecks {
                  "Transcript-driven fitting height must be clamped to the max")
     precondition(HUDIslandLayout.clampedHeight(1) == HUDIslandLayout.minHeight,
                  "Panel height must keep its minimum")
-    precondition(HUDIslandLayout.clampedHeight(84) == 84, "In-range heights pass through")
+    precondition(HUDIslandLayout.clampedHeight(40) == 40, "In-range heights pass through")
 
     // ---- Transcript tail window keeps only the latest lines ----
 
     let tenLines = (1...10).map { "line \($0)" }.joined(separator: "\n")
-    precondition(HUDTranscriptTail.tail(tenLines) == "line 8\nline 9\nline 10",
-                 "Tail window must keep only the latest 3 lines")
+    precondition(HUDTranscriptTail.tail(tenLines) == "line 10",
+                 "Tail window must keep only the newest line")
     precondition(HUDTranscriptTail.tail(tenLines, limit: 2) == "line 9\nline 10",
                  "Tail window limit must be honored")
     precondition(HUDTranscriptTail.tail("short") == "short", "Short transcripts pass through unchanged")
     precondition(HUDTranscriptTail.tail("") == "", "Empty transcript stays empty")
-    precondition(HUDTranscriptTail.tail("a\nb\nc") == "a\nb\nc", "Exactly-at-limit transcripts are untouched")
+    precondition(HUDTranscriptTail.tail("a\nb\nc") == "c", "Multi-line transcripts keep only the newest line")
 
     // ---- Dot scope sample ring is bounded ----
 
