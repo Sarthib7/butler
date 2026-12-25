@@ -1,6 +1,6 @@
 # Butler architecture
 
-Last updated: 2026-12-24 (base revision `0c794c4`, branch `feat/landing-page`; dashboard + Nativ provider changes in working tree).
+Last updated: 2026-12-25 (branch `feat/blood-native`; live-screen stream + Blood native layer merged via PRs #69-#74).
 
 Butler is a local coordination layer for computer-use agents. A loopback HTTP server exposes a browser dashboard and a JSON API. Every computer-use action passes through the kernel and binds approvals to an action digest.
 
@@ -22,6 +22,22 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 - Local attach: `src/runtime/localProviders.ts` probes loopback OpenAI-compatible servers (Ollama 11434, LM Studio 1234, Nativ/mlx-vlm 8080) via `GET {baseUrl}/models`. `ButlerService.attachProvider()` (`src/runtime/service.ts:199`) switches the daemon provider to a loopback URL only, sets `openai-compatible`, and drops any inherited `apiKeyEnv` on endpoint change. Routes: `GET/POST /v1/provider`, `GET /v1/local-providers` (`src/server.ts`, behind the token gate). The dashboard's Local model card detects and attaches from the browser.
 - `providerConfigFromEnv()` returns the Nativ preset when `BUTLER_PROVIDER=nativ`, honoring `BUTLER_PROVIDER_BASE_URL`, `BUTLER_MODEL`, and optional `BUTLER_PROVIDER_API_KEY_ENV`; deepseek/anthropic/default behavior is unchanged otherwise (`src/providers/index.ts:24`).
 - Config merge accepts `baseUrl`/`model`/`apiKeyEnv` generically (`src/config.ts`). Example local config: `butler.config.nativ.json`. Setup docs: `README.md:106`.
+
+## Live screen stream
+
+- Opt-in per task: `POST /v1/tasks` accepts `live:true`; the service issues one T2 `screen.stream` approval before the first provider call. Decline runs the task without a stream (`src/runtime/service.ts`, `src/server.ts`).
+- `ScreenStream` (`src/runtime/stream.ts`) spawns the capture binary (`BUTLER_STREAM_BIN` override), parses NDJSON frames `{t,hash,mediaType,data}`, keeps a 3-frame in-memory ring with O(1) `latest()`, and never writes frames to disk. Stop sends SIGTERM then SIGKILL at 2 s.
+- The agent attaches the freshest frame within `policy.liveStream.maxAgeMs` before each provider call, flagged untrusted; `capImageParts` keeps the last 3 image parts (`src/runtime/agent.ts`).
+- Transcript records `stream_start`/`stream_end`/`frame_ref` (hash + time only, never base64) via additive kernel `Event` types (`src/core/kernel.ts`).
+- Capture binary contract: NDJSON over stdout, SHA-256 dedup, clean signal exit. Interim implementation is the Swift `stream` subcommand in `macos/ButlerAX/butler-ax.swift` (macOS 14+); the Blood `butler-capture` replaces it behind the same protocol (BL-06). Protocol documented in `src/runtime/stream.ts` header and the Swift block.
+
+## Native layer (Blood migration)
+
+- ADR-0005 stages the migration: native input/capture to Blood now; the TypeScript daemon stays the product until stage-2 gates (TLS, churn, parity) pass. Reference: `docs/research/blood.md`.
+- `blood/butler-native` is a Blood binary with CoreGraphics/IOKit extern bindings and JSON stdin/stdout parity with `butler-ax` (move/click/type/keys/scroll/position/drag), min-jerk motion, `BUTLER_MOTION=0` instant path.
+- `BUTLER_NATIVE` (absolute, existing, regular, executable) selects it at all six desktop spawn gates; invalid values fail closed to `butler-ax` with a one-time stderr warning (`src/tools/desktop.ts`).
+- Toolchain pinned to 0.0.23; CI gate `.github/workflows/blood.yml` runs check/lint/test on ubuntu and a dispatch-only macOS build + motion parity (`test/butler-native-motion.swift`).
+- Speed budgets (ADR-0005): action dispatch p50 4.1 ms via the native binary vs 84.4 ms JXA fallback; ring update ≤5 ms; kill ≤2.2 s.
 
 ## Trust boundaries
 
@@ -47,6 +63,7 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 
 ## Verification
 
-- Build: `npm run build`. Tests: `npm test` (168 tests; browser integration gated by `BUTLER_BROWSER_TEST=1`).
+- Build: `npm run build`. Tests: `npm test` (browser integration gated by `BUTLER_BROWSER_TEST=1`); live-stream suites in `test/stream.test.ts`, `test/server.test.ts`, `test/agent.test.ts`, `test/config.test.ts`.
 - Dashboard markup test: `test/server.test.ts:339`. Provider preset tests: `test/providers.test.ts`.
 - Security audit 2026-12-25: all 23 actionable tickets fixed via PRs #44-#47 (`audit.md`); CI workflow added in `.github/workflows/ci.yml`.
+- Blood gate: `.github/workflows/blood.yml` (check/lint/test on ubuntu; dispatch-only macOS build + `test/butler-native-motion.swift` parity). Blood tests are pure (no CoreGraphics execution) so they run on Linux.
