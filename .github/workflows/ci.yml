@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main, feat/landing-page]
@@ -8,7 +9,7 @@ on:
 
 jobs:
   test:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
@@ -24,7 +25,9 @@ jobs:
           npm audit --omit=dev
 
   swift-checks:
-    runs-on: macos-14
+    # macOS runners are not available for this account; dispatch manually when they are.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - name: Typecheck and run HUD Swift check suites
@@ -42,15 +45,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: TruffleHog secret scan
+      - name: TruffleHog secret scan (filesystem; go-git cannot open SHA-256 repos)
         uses: trufflesecurity/trufflehog@main
         with:
+          path: ./
           extra_args: --only-verified
 
   release-signing:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Shell syntax check
