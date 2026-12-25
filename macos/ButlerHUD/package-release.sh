@@ -4,13 +4,30 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 RELEASE="$REPO/dist-release"
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   IDENTITY="$CODESIGN_IDENTITY"
 else
-  IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ { print $2; exit }')"
-  IDENTITY="${IDENTITY:--}"
+  IDENTITY="$(awk '/Developer ID Application:/ { print $2; exit }' <<<"$IDENTITIES")"
 fi
-echo "Signing with identity: $IDENTITY"
+# V23: never fall back to ad-hoc signing. A release without a real signing
+# identity has no Gatekeeper provenance, so refuse to package it.
+if [[ -z "$IDENTITY" || "$IDENTITY" == "-" ]]; then
+  echo "Refusing to package Butler with an ad-hoc signature." >&2
+  echo "No Developer ID Application identity was found. Install one, or set CODESIGN_IDENTITY explicitly." >&2
+  exit 1
+fi
+IDENTITY_NAME="$(awk -v hash="$IDENTITY" 'index($0, hash) { if (match($0, /"[^"]+"/)) print substr($0, RSTART + 1, RLENGTH - 2); exit }' <<<"$IDENTITIES")"
+if [[ -z "$IDENTITY_NAME" ]]; then IDENTITY_NAME="$IDENTITY"; fi
+if [[ "$IDENTITY_NAME" != *"Developer ID"* ]]; then
+  echo "WARNING: signing identity '$IDENTITY_NAME' is not a Developer ID Application certificate; the release will not pass Gatekeeper." >&2
+fi
+echo "Signing with identity: $IDENTITY ($IDENTITY_NAME)"
+NOTARY_PROFILE="${NOTARY_PROFILE:-butler-notarization}"
+SKIP_NOTARIZATION="${BUTLER_SKIP_NOTARIZATION:-0}"
+if [[ "$SKIP_NOTARIZATION" == "1" ]]; then
+  echo "WARNING: BUTLER_SKIP_NOTARIZATION=1 — the release will not be notarized. Do not distribute it." >&2
+fi
 NODE="${NODE_BINARY:-$(command -v node)}"
 NODE_VERSION="$("$NODE" -p 'process.versions.node')"
 if [[ ! "$NODE_VERSION" =~ ^[0-9]+\. || "${NODE_VERSION%%.*}" -lt 24 ]]; then
@@ -45,18 +62,70 @@ cp "$NODE" "$RUNTIME/bin/node"
 cp "$NODE_LICENSE" "$RUNTIME/bin/LICENSE.node"
 cp "$REPO/macos/ButlerAX/butler-ax" "$RUNTIME/macos/ButlerAX/butler-ax"
 chmod +x "$RUNTIME/bin/node" "$RUNTIME/macos/ButlerAX/butler-ax"
-codesign --force --sign "$IDENTITY" "$RUNTIME/bin/node"
-codesign --force --sign "$IDENTITY" "$RUNTIME/macos/ButlerAX/butler-ax"
-codesign --force --deep --sign "$IDENTITY" "$APP"
+
+# V23: sign with the hardened runtime and a trusted timestamp. Node needs its JIT
+# entitlements under the hardened runtime; the HUD needs microphone and Apple Events.
+cat > "$STAGE/node.entitlements.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+cat > "$STAGE/app.entitlements.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "$IDENTITY" --options runtime --timestamp --entitlements "$STAGE/node.entitlements.plist" "$RUNTIME/bin/node"
+codesign --force --sign "$IDENTITY" --options runtime --timestamp "$RUNTIME/macos/ButlerAX/butler-ax"
+codesign --force --deep --sign "$IDENTITY" --options runtime --timestamp --entitlements "$STAGE/app.entitlements.plist" "$APP"
+
+if [[ "$SKIP_NOTARIZATION" != "1" ]]; then
+  ditto -c -k --keepParent "$APP" "$STAGE/Butler.zip"
+  echo "Notarizing with notarytool keychain profile: $NOTARY_PROFILE"
+  xcrun notarytool submit "$STAGE/Butler.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$APP"
+fi
 
 ln -s /Applications "$STAGE/image/Applications"
 DMG="$RELEASE/Butler-0.1.7-macos.dmg"
 hdiutil create -volname Butler -srcfolder "$STAGE/image" -ov -format UDZO "$DMG"
 
+if [[ "$SKIP_NOTARIZATION" != "1" ]]; then
+  xcrun stapler staple "$DMG"
+fi
+
 OUTPUT_APP="$RELEASE/Butler.app"
 rm -rf -- "$OUTPUT_APP"
 ditto "$APP" "$OUTPUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUTPUT_APP"
+# V23: assert the shipped bundle really carries the chosen signing identity.
+SIGNATURE_INFO="$(codesign -dvvv "$OUTPUT_APP" 2>&1)"
+if grep -q "Signature=adhoc" <<<"$SIGNATURE_INFO"; then
+  echo "Release check failed: $OUTPUT_APP carries an ad-hoc signature." >&2
+  exit 1
+fi
+AUTHORITIES="$(grep "^Authority=" <<<"$SIGNATURE_INFO" || true)"
+if [[ -z "$AUTHORITIES" ]] || ! grep -qF "$IDENTITY_NAME" <<<"$AUTHORITIES"; then
+  echo "Release check failed: signature authority does not match $IDENTITY_NAME." >&2
+  echo "$SIGNATURE_INFO" >&2
+  exit 1
+fi
 APP_BYTES="$(find "$OUTPUT_APP" -type f -exec stat -f '%z' {} + | awk '{sum += $1} END {printf "%.0f", sum}')"
 printf '%s: %s bytes (sum of files)\n' "$OUTPUT_APP" "$APP_BYTES"
 printf '%s: %s bytes\n' "$DMG" "$(stat -f '%z' "$DMG")"

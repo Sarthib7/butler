@@ -177,13 +177,16 @@ final class DaemonManager {
     daemon.currentDirectoryURL = URL(fileURLWithPath: workspacePath, isDirectory: true)
     var safe = environment.filter { ["PATH", "HOME", "USER", "LANG", "TMPDIR"].contains($0.key) }
     safe["PATH"] = path
-    safe["BUTLER_TOKEN"] = token
     safe["BUTLER_PROVIDER_TYPE"] = provider.runtimeType
     safe["BUTLER_PROVIDER_BASE_URL"] = baseURL
     safe["BUTLER_MODEL"] = model
     safe["BUTLER_PROVIDER_API_KEY_ENV"] = provider.apiKeyEnv
-    safe[provider.apiKeyEnv] = key
     daemon.environment = safe
+    // V20: the bearer token and the provider API key travel over stdin as one JSON
+    // line, never in the daemon environment, so they cannot be read from the process
+    // environment block or from spawn-time crash dumps.
+    let secretPipe = Pipe()
+    daemon.standardInput = secretPipe
     let stream = DaemonLogStream()
     let pipe = Pipe()
     daemon.standardOutput = pipe
@@ -211,10 +214,21 @@ final class DaemonManager {
       try FileManager.default.createDirectory(atPath: workspacePath, withIntermediateDirectories: true,
                                               attributes: [.posixPermissions: 0o700])
       AppLogger.appendDaemon("Starting the Butler engine.")
+      signal(SIGPIPE, SIG_IGN)
       try daemon.run()
       process = daemon
+      var secrets: [String: String] = ["token": token]
+      if let key {
+        secrets["apiKeyEnv"] = provider.apiKeyEnv
+        secrets["apiKey"] = key
+      }
+      if let data = try? JSONSerialization.data(withJSONObject: secrets, options: [.sortedKeys]) {
+        try? secretPipe.fileHandleForWriting.write(contentsOf: data + Data([0x0A]))
+      }
+      try? secretPipe.fileHandleForWriting.close()
     } catch {
       pipe.fileHandleForReading.readabilityHandler = nil
+      try? secretPipe.fileHandleForWriting.close()
       setError("Could not start Butler: \(error.localizedDescription)")
       return false
     }

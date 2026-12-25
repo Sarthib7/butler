@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { createInterface } from "node:readline";
 import { stdin as input, stdout as output } from "node:process";
+import { fileURLToPath } from "node:url";
 import { defaultConfig, loadConfig } from "./config.js";
 import { findBrowserExecutable } from "./tools/browser.js";
 import { providerToolName, publicToolSpecs } from "./tools/registry.js";
@@ -59,6 +61,67 @@ function flagString(flags: Map<string, string | boolean>, key: string): string |
   return typeof value === "string" ? value : undefined;
 }
 
+export interface AppManagedSecrets {
+  token?: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+}
+
+const API_KEY_ENV_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function secretString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > 4096 || /\s/.test(value)) {
+    throw new Error(`app-managed secret ${field} must be a non-empty string without whitespace`);
+  }
+  return value;
+}
+
+// V20: the app-managed daemon receives its bearer token and provider API key as a
+// single JSON line on stdin instead of in the process environment, so the secrets
+// never appear in the spawned environment block, `ps eww`, or spawn-time crash dumps.
+export function parseAppManagedSecrets(line: string | undefined): AppManagedSecrets {
+  if (line === undefined) return {};
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return {};
+  const parsed: unknown = JSON.parse(trimmed);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("app-managed secrets must be a JSON object");
+  }
+  const record = parsed as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "token" && key !== "apiKeyEnv" && key !== "apiKey") {
+      throw new Error(`app-managed secrets accept only {token?, apiKeyEnv?, apiKey?}; unknown key: ${key}`);
+    }
+  }
+  const secrets: AppManagedSecrets = {};
+  if (record.token !== undefined) secrets.token = secretString(record.token, "token");
+  if (record.apiKeyEnv !== undefined) {
+    const name = secretString(record.apiKeyEnv, "apiKeyEnv");
+    if (!API_KEY_ENV_PATTERN.test(name)) throw new Error("app-managed secret apiKeyEnv must be an UPPER_SNAKE name");
+    secrets.apiKeyEnv = name;
+  }
+  if (record.apiKey !== undefined) secrets.apiKey = secretString(record.apiKey, "apiKey");
+  return secrets;
+}
+
+export function readStdinLine(timeoutMs: number): Promise<string | undefined> {
+  if (input.isTTY) return Promise.resolve(undefined);
+  const { promise, resolve } = Promise.withResolvers<string | undefined>();
+  const rl = createInterface({ input });
+  let settled = false;
+  const settle = (value: string | undefined) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    rl.close();
+    resolve(value);
+  };
+  const timer = setTimeout(() => settle(undefined), timeoutMs);
+  rl.once("line", (line) => settle(line));
+  rl.once("close", () => settle(undefined));
+  return promise;
+}
+
 async function cliApproval(request: ApprovalRequest) {
   console.log(`\nApproval required (${request.tier})`);
   console.log(request.readback);
@@ -84,7 +147,20 @@ async function commandServe(flags: Map<string, string | boolean>): Promise<void>
   const host = flagString(flags, "host");
   if (portText) config.server.port = Number(portText);
   if (host) config.server.host = host;
-  const handle = await startButlerServer(config);
+  let secrets: AppManagedSecrets = {};
+  if (appManaged) {
+    secrets = parseAppManagedSecrets(await readStdinLine(10_000));
+    if (secrets.apiKey !== undefined) {
+      const envName = secrets.apiKeyEnv ?? process.env.BUTLER_PROVIDER_API_KEY_ENV;
+      if (!envName || !API_KEY_ENV_PATTERN.test(envName)) {
+        throw new Error("app-managed apiKey handoff requires a valid apiKeyEnv");
+      }
+      // Held in the runtime environment only (never in the spawn environment block);
+      // providers read it per request.
+      process.env[envName] = secrets.apiKey;
+    }
+  }
+  const handle = await startButlerServer(config, secrets.token !== undefined ? { token: secrets.token } : {});
   console.log(`Butler listening on http://${config.server.host}:${handle.port}`);
   if (!appManaged) console.log(`Dashboard: http://${config.server.host}:${handle.port}/#token=${handle.token}`);
   console.log("Press Ctrl+C to stop.");
@@ -201,7 +277,19 @@ async function main(): Promise<void> {
   throw new Error(`unknown command: ${command}\n\n${usage()}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+function invokedDirectly(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    return realpathSync(argv1) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

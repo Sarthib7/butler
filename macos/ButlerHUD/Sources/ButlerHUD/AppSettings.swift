@@ -261,6 +261,14 @@ final class AppSettings {
     guard status == errSecSuccess || status == errSecItemNotFound else { throw SettingsError.keychain(status) }
   }
 
+  // V22: restrict the legacy plaintext key file after a successful Keychain import so
+  // the raw key is no longer world-readable by other local users or stale permissions.
+  nonisolated static func tightenLegacyKeyFile(at url: URL) -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: url.path) else { return false }
+    return (try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)) != nil
+  }
+
   func importLegacyOpenAIKeyOnce() {
     let marker = "checkedLegacyOpenAIKey"
     guard !defaults.bool(forKey: marker) else { return }
@@ -287,7 +295,11 @@ final class AppSettings {
       guard value.hasPrefix("sk-"), value.range(of: #"^sk-[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return }
       do {
         try saveAPIKey(value, for: .openai)
-        AppLogger.logHUD("Imported an existing OpenAI key into Keychain.")
+        if Self.tightenLegacyKeyFile(at: file) {
+          AppLogger.logHUD("Imported an existing OpenAI key into Keychain and restricted the plaintext copy in ~/.config/butler/env to this user.")
+        } else {
+          AppLogger.logHUD("Imported an existing OpenAI key into Keychain. A plaintext copy remains in ~/.config/butler/env; consider deleting it.")
+        }
       } catch {
         AppLogger.logHUD("Could not import the existing OpenAI key into Keychain.")
       }
