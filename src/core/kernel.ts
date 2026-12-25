@@ -168,6 +168,9 @@ export type Event =
   | { type: "authority"; snapshot: AuthoritySnapshot }
   | { type: "observe"; snapshot: string }
   | { type: "artifacts"; hashes: Record<string, string> }
+  | { type: "stream_start"; fps: number }
+  | { type: "stream_end"; frames: number }
+  | { type: "frame_ref"; hash: string; t: number; seq: number }
   | { type: "stop" }
   | { type: "task_end"; task: number };
 

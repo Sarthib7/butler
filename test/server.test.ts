@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { request } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -541,6 +541,122 @@ test("provider attach enforces the remote-provider flag and the apiKeyEnv allowl
   } finally {
     if (old === undefined) delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER; else process.env.BUTLER_ALLOW_REMOTE_PROVIDER = old;
     await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const LIVE_BLOB = Buffer.from("watched-screen-bytes".repeat(40)).toString("base64");
+
+function fakeStreamHelper(root: string, pidFile: string): string {
+  const file = path.join(root, "fake-butler-ax.js");
+  writeFileSync(file, [
+    `#!${process.execPath}`,
+    "const fs = require(\"node:fs\");",
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+    "for (let index = 0; index < 3; index += 1) {",
+    "  process.stdout.write(JSON.stringify({ t: Date.now(), hash: String(index + 1).repeat(64), mediaType: \"image/jpeg\", data: " + JSON.stringify(LIVE_BLOB) + " + index }) + \"\\n\");",
+    "}",
+    "setInterval(() => {}, 1_000);",
+    "process.on(\"SIGTERM\", () => process.exit(0));",
+  ].join("\n"));
+  chmodSync(file, 0o755);
+  return file;
+}
+
+test("POST /v1/tasks validates live and gates the stream behind one digest-bound approval", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-server-live-"));
+  const old = process.env.BUTLER_STREAM_BIN;
+  const config = defaultConfig(root);
+  let providerServer: Server | undefined;
+  try {
+    // Integration pacing, not a race guard: a real node child must boot before it can emit,
+    // so the provider answers slowly (400 ms) and the task stays alive until the fake helper
+    // has streamed all three frames. Fake timers cannot span processes.
+    providerServer = createServer((req, res) => {
+      if (!req.url?.endsWith("/chat/completions")) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "done" } }] }));
+      }, 400);
+    });
+    providerServer.listen(0, "127.0.0.1");
+    await once(providerServer, "listening");
+    const providerPort = (providerServer.address() as { port: number }).port;
+    config.provider = { type: "openai-compatible", baseUrl: `http://127.0.0.1:${providerPort}`, model: "slow-test-provider" };
+    const handle = await startButlerServer({ ...config, server: { host: "127.0.0.1", port: 0 } }, { token: "test-token" });
+    const base = `http://127.0.0.1:${handle.port}`;
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const pidFile = path.join(root, "stream.pid");
+    process.env.BUTLER_STREAM_BIN = fakeStreamHelper(root, pidFile);
+
+    const post = async (body: Record<string, unknown>) => fetch(`${base}/v1/tasks`, { method: "POST", headers, body: JSON.stringify(body) });
+    const notBoolean = await post({ prompt: "watch", live: "yes" });
+    assert.equal(notBoolean.status, 400);
+    assert.match(((await notBoolean.json()) as { error: { message: string } }).error.message, /live must be a boolean/);
+
+    const runLive = async (approve: boolean): Promise<string> => {
+      const started = await post({ prompt: approve ? "watch the screen" : "watch again", maxSteps: 1, live: true });
+      assert.equal(started.status, 202);
+      const task = (await started.json()) as { task: { id: string; live?: boolean } };
+      assert.equal(task.task.live, true);
+      const approval = await waitFor(async () => {
+        const response = await fetch(`${base}/v1/approvals`, { headers });
+        const body = await response.json() as { approvals?: Array<{ digest: string; readback: string; tier: string }> };
+        return body.approvals?.find((entry) => entry.readback.startsWith("Watch screen at"));
+      });
+      assert.ok(approval);
+      assert.equal(approval.tier, "T2");
+      assert.equal(approval.readback, "Watch screen at 2 fps for this task (memory only, stop anytime)");
+      const decided = await fetch(`${base}/v1/approvals/${approval.digest}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ approve, via: "click" }),
+      });
+      assert.equal(decided.status, 200);
+      const finished = await waitFor(() => {
+        const current = handle.service.getTask(task.task.id);
+        return current?.endedAt ? current : undefined;
+      });
+      assert.ok(finished, "the task must finish instead of being killed by the stream decision");
+      assert.ok(finished.transcriptPath);
+      return readFileSync(finished.transcriptPath, "utf8");
+    };
+
+    const declined = await runLive(false);
+    assert.match(declined, /"type":"decline"/);
+    assert.doesNotMatch(declined, /stream_start/);
+    assert.doesNotMatch(declined, /"type":"stream_end"/);
+
+    const approved = await runLive(true);
+    assert.match(approved, /"type":"stream_start","fps":2/);
+    assert.match(approved, /"type":"stream_end","frames":3/);
+    assert.ok(!approved.includes(LIVE_BLOB), "frame payloads must never reach the transcript");
+    await waitFor(() => {
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+
+    const plain = await post({ prompt: "no screen please", maxSteps: 1 });
+    assert.equal(plain.status, 202);
+    const plainTask = (await plain.json()) as { task: { id: string; live?: boolean } };
+    assert.equal(plainTask.task.live, undefined);
+    await waitFor(() => handle.service.getTask(plainTask.task.id)?.endedAt !== undefined);
+    const pending = await fetch(`${base}/v1/approvals`, { headers });
+    const pendingBody = await pending.json() as { approvals?: Array<{ readback: string }> };
+    assert.ok(!(pendingBody.approvals ?? []).some((entry) => entry.readback.startsWith("Watch screen at")));
+    await handle.close();
+  } finally {
+    providerServer?.close();
+    if (old === undefined) delete process.env.BUTLER_STREAM_BIN; else process.env.BUTLER_STREAM_BIN = old;
     rmSync(root, { recursive: true, force: true });
   }
 });

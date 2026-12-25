@@ -351,12 +351,17 @@ export async function startButlerServer(config: ButlerConfig, options: { token?:
           sendError(res, 400, "invalid_request", "auto must be a boolean");
           return;
         }
+        if (body.live !== undefined && typeof body.live !== "boolean") {
+          sendError(res, 400, "invalid_request", "live must be a boolean");
+          return;
+        }
         const browserSpace = parseBrowserSpace(body.browserSpace);
         const task = service.startTask({
           prompt: body.prompt,
           provider: providerPatch,
           ...(typeof body.maxSteps === "number" ? { maxSteps: Math.min(Math.max(Math.floor(body.maxSteps), 1), 100) } : {}),
           ...(typeof body.auto === "boolean" ? { auto: body.auto } : {}),
+          ...(typeof body.live === "boolean" ? { live: body.live } : {}),
           ...(browserSpace !== undefined ? { browserSpace } : {}),
         });
         sendJson(res, 202, { task });
