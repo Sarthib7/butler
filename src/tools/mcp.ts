@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import path from "node:path";
 import { capText, type JsonObject } from "../core/canonical.js";
 import { sanitizedEnv } from "./process.js";
 import type { ToolDefinition } from "./types.js";
@@ -24,6 +25,80 @@ const PROTOCOL_VERSION = "2024-11-05";
 const MAX_LINE_CHARS = 1024 * 1024;
 const MAX_TOOL_PAGES = 32;
 
+// Spawn hardening (audit V18): MCP config can come from a workspace-writable file, so the spawn
+// boundary is absolute-path-only and cannot re-add env names that sanitizedEnv() strips.
+const DENIED_ENV_NAMES = new Set([
+  "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "SHELL", "USER", "LOGNAME", "TERM", "TZ", "NODE_OPTIONS",
+]);
+const DENIED_ENV_PREFIXES = ["LC_", "DYLD_", "LD_", "NODE_", "BUTLER_"];
+
+function assertSpawnConfig(config: McpServerConfig): void {
+  if (typeof config.command !== "string" || !path.isAbsolute(config.command)) {
+    throw new TypeError("MCP command must be an absolute path");
+  }
+  if (config.args !== undefined && (!Array.isArray(config.args) || config.args.some((arg) => typeof arg !== "string"))) {
+    throw new TypeError("MCP args must be an array of strings");
+  }
+  if (config.cwd !== undefined && (typeof config.cwd !== "string" || !path.isAbsolute(config.cwd))) {
+    throw new TypeError("MCP cwd must be an absolute path");
+  }
+  if (config.env !== undefined) {
+    for (const [name, value] of Object.entries(config.env)) {
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+        DENIED_ENV_NAMES.has(name) ||
+        DENIED_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
+      ) {
+        throw new TypeError(`MCP env may not set "${name}"; only non-critical, non-Butler variable names are allowed`);
+      }
+      if (typeof value !== "string") throw new TypeError(`MCP env value for "${name}" must be a string`);
+    }
+  }
+}
+
+// Schema hardening (audit V19): an MCP server's inputSchema is forwarded to the provider verbatim,
+// so every string is capped, nesting is bounded, unknown keywords are stripped, and the serialized
+// schema has a hard size limit.
+const MAX_SCHEMA_DEPTH = 6;
+const MAX_SCHEMA_BYTES = 4096;
+const MAX_SCHEMA_PROPERTIES = 64;
+const MAX_SCHEMA_REQUIRED = 64;
+const MAX_ENUM_ENTRIES = 32;
+const MAX_SCHEMA_STRING = 160;
+const MAX_TYPE_UNION = 4;
+
+function sanitizeSchema(value: unknown, depth: number): JsonObject {
+  if (!isObject(value) || depth >= MAX_SCHEMA_DEPTH) return {};
+  const out: JsonObject = {};
+  if (typeof value.type === "string") out.type = value.type;
+  else if (Array.isArray(value.type) && value.type.length <= MAX_TYPE_UNION && value.type.every((entry) => typeof entry === "string")) out.type = [...value.type] as string[];
+  if (typeof value.description === "string") out.description = capText(value.description, MAX_SCHEMA_STRING).text;
+  if (typeof value.title === "string") out.title = capText(value.title, MAX_SCHEMA_STRING).text;
+  if (typeof value.default === "string") out.default = capText(value.default, MAX_SCHEMA_STRING).text;
+  else if (typeof value.default === "number" || typeof value.default === "boolean" || value.default === null) out.default = value.default;
+  if (typeof value.additionalProperties === "boolean") out.additionalProperties = value.additionalProperties;
+  if (Array.isArray(value.required)) {
+    const required = value.required.filter((key): key is string => typeof key === "string").slice(0, MAX_SCHEMA_REQUIRED);
+    if (required.length > 0) out.required = required;
+  }
+  if (Array.isArray(value.enum)) {
+    const entries = value.enum
+      .filter((entry): entry is string | number | boolean | null => entry === null || typeof entry === "string" || typeof entry === "number" || typeof entry === "boolean")
+      .slice(0, MAX_ENUM_ENTRIES)
+      .map((entry) => (typeof entry === "string" ? capText(entry, MAX_SCHEMA_STRING).text : entry));
+    if (entries.length > 0) out.enum = entries;
+  }
+  if (isObject(value.properties)) {
+    const properties: JsonObject = {};
+    for (const [key, prop] of Object.entries(value.properties).slice(0, MAX_SCHEMA_PROPERTIES)) {
+      if (key.length <= 128) properties[key] = sanitizeSchema(prop, depth + 1);
+    }
+    out.properties = properties;
+  }
+  if (isObject(value.items)) out.items = sanitizeSchema(value.items, depth + 1);
+  return out;
+}
+
 function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -43,6 +118,7 @@ export class McpStdioClient {
   private buffer = "";
 
   constructor(private readonly config: McpServerConfig) {
+    assertSpawnConfig(config);
     this.timeoutMs = config.timeoutMs ?? 15_000;
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 2_147_483_647) {
       throw new TypeError("MCP timeoutMs must be a positive integer within the timer range");
@@ -174,7 +250,11 @@ export class McpStdioClient {
         if (!isObject(tool) || typeof tool.name !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(tool.name) || !isObject(tool.inputSchema)) {
           throw new Error("invalid MCP tool descriptor");
         }
-        tools.push({ name: tool.name, description: typeof tool.description === "string" ? tool.description : "", inputSchema: tool.inputSchema });
+        const inputSchema = sanitizeSchema(tool.inputSchema, 0);
+        if (Buffer.byteLength(JSON.stringify(inputSchema)) > MAX_SCHEMA_BYTES) {
+          throw new Error("MCP tool schema exceeds the size limit");
+        }
+        tools.push({ name: tool.name, description: typeof tool.description === "string" ? tool.description : "", inputSchema });
       }
       if (result.nextCursor === undefined) return tools;
       if (typeof result.nextCursor !== "string" || cursors.has(result.nextCursor)) throw new Error("invalid MCP tools/list cursor");
@@ -217,6 +297,31 @@ export class McpStdioClient {
   }
 }
 
+function matchesSchemaType(value: unknown, type: string): boolean {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "object": return isObject(value);
+    case "array": return Array.isArray(value);
+    case "null": return value === null;
+    default: return true;
+  }
+}
+
+function assertArgType(tool: string, key: string, value: unknown, spec: unknown): void {
+  if (!isObject(spec)) return;
+  const types = typeof spec.type === "string"
+    ? [spec.type]
+    : Array.isArray(spec.type)
+      ? spec.type.filter((entry): entry is string => typeof entry === "string")
+      : [];
+  if (types.length > 0 && !types.some((type) => matchesSchemaType(value, type))) {
+    throw new TypeError(`${tool}: argument ${key} must be of type ${types.join(" | ")}`);
+  }
+}
+
 function makeTool(server: McpServerConfig, client: McpStdioClient, tool: McpToolDescriptor, readOnly: Set<string>): ToolDefinition {
   const name = `mcp.${server.name}.${tool.name}`;
   const properties = isObject(tool.inputSchema.properties) ? tool.inputSchema.properties : undefined;
@@ -230,10 +335,17 @@ function makeTool(server: McpServerConfig, client: McpStdioClient, tool: McpTool
     schema: {
       type: "object",
       properties: properties ?? {},
-      ...(properties && tool.inputSchema.additionalProperties === false ? { additionalProperties: false } : {}),
+      // Never trust the remote server's own additionalProperties: undeclared arguments are a
+      // smuggling channel straight into tools/call (audit V14).
+      additionalProperties: false,
       ...(required ? { required } : {}),
     },
     validate(args) {
+      const props = properties ?? {};
+      for (const key of Object.keys(args)) {
+        if (!Object.hasOwn(props, key)) throw new TypeError(`${name}: unknown argument ${key}`);
+        assertArgType(name, key, args[key], props[key]);
+      }
       for (const key of required ?? []) {
         if (!Object.hasOwn(args, key) || args[key] === undefined) throw new TypeError(`${name}: missing required argument ${key}`);
       }

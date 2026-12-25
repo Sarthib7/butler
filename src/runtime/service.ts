@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { JsonObject } from "../core/canonical.js";
-import type { ButlerConfig } from "../config.js";
+import { assertApiKeyEnvName, assertProviderBaseUrl, type ButlerConfig } from "../config.js";
 import { assertWorkspace } from "../core/workspace.js";
 import { createProvider } from "../providers/index.js";
 import type { ProviderConfig } from "../providers/types.js";
@@ -10,7 +10,6 @@ import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
 import { AuthorityStore } from "./authority.js";
-import { isLoopbackBaseUrl } from "./localProviders.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -197,13 +196,13 @@ export class ButlerService {
   }
 
   attachProvider(input: AttachProviderInput): ProviderSnapshot {
-    if (typeof input?.baseUrl !== "string" || !isLoopbackBaseUrl(input.baseUrl)) {
-      throw new TypeError("baseUrl must be a loopback http(s) URL");
-    }
+    if (typeof input?.baseUrl !== "string") throw new TypeError("baseUrl must be a string");
+    // Loopback only, unless the operator explicitly opted into remote providers (audit V4).
+    assertProviderBaseUrl(input.baseUrl);
     const provider: ProviderConfig = { ...this.config.provider, type: "openai-compatible", baseUrl: input.baseUrl };
     delete provider.apiKeyEnv; // an endpoint change never inherits the previous key variable (matches mergeConfig)
     if (typeof input.model === "string" && input.model !== "") provider.model = input.model;
-    if (typeof input.apiKeyEnv === "string" && input.apiKeyEnv !== "") provider.apiKeyEnv = input.apiKeyEnv;
+    if (typeof input.apiKeyEnv === "string" && input.apiKeyEnv !== "") provider.apiKeyEnv = assertApiKeyEnvName(input.apiKeyEnv);
     this.config.provider = provider;
     return this.providerSnapshot();
   }
