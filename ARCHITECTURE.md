@@ -1,6 +1,6 @@
 # Butler architecture
 
-Last updated: 2026-12-25 (power-source catalog + setup-console picker via #85 A1-A2 / PR #89, on top of the live-screen stream + Blood native layer from PRs #69-#74).
+Last updated: 2026-12-25 (macOS app section added; covers PRs #98-#124: no-defaults provider/model selection, Anthropic /v1 fix, error standard with hints, setup-first gate with local detection, locked-conversation follow-ups, triangle cursor with gated pump and crash-safe restore, day-addressable logs with opt-in retention).
 
 Butler is a local coordination layer for computer-use agents. A loopback HTTP server exposes a browser dashboard and a JSON API. Every computer-use action passes through the kernel and binds approvals to an action digest.
 
@@ -45,6 +45,17 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 - Speed budgets (ADR-0005): action dispatch p50 4.1 ms via the native binary vs 84.4 ms JXA fallback; ring update ≤5 ms; kill ≤2.2 s.
 - Windows is on hold (BL-15): `windows/` helpers stay C#/PowerShell and the daemon must not assume a Blood-only native path on Windows — Blood Windows support is still experimental (`docs/research/blood.md`).
 
+## macOS app (HUD)
+
+- Setup is the mandatory first gate: numbered Provider/Endpoint/Key/Model steps with per-step completion and a gate-driven Save hint, nothing preselected per `docs/adr/0006-no-defaults.md`. Required items are provider+key+model for cloud, provider+endpoint+model for loopback local, provider+endpoint+key+model for custom HTTPS (`macos/ButlerHUD/Sources/ButlerHUD/OnboardingWindow.swift`, `SetupLocalServers.swift`).
+- Local detection uses `GET /v1/local-providers` and `/v1/power-sources` when the engine runs, else a fixed loopback probe; selecting a server fills provider/endpoint and offers models but never auto-selects, attaches, or starts.
+- Model discovery authenticates per provider — Anthropic `x-api-key` plus `anthropic-version`, others `Bearer`, keyless local none — and normalizes an Anthropic base to `/v1` (`ModelDiscovery.swift`, `AppSettings.swift`).
+- Voice: hold Fn+Command to talk; double-tap locks a hands-free conversation that stays locked across tasks and resumes listening after each spoken reply via the mic-closed speaking path. Esc, explicit unlock, stop, or an error releases it (`FnKeyMonitor.swift`, `HUDState.swift`).
+- The pill is a constant-width centered notch island with a compact dot scope and a one-line auto-scrolling transcript tail, with bounded expansion for approvals (`HUDViews.swift`).
+- The cursor overlay draws a modern triangle whose tip is the click point, pumps via a `CVDisplayLink` gated on visible-and-animating with an alpha-0 prewarm, hides the system cursor by re-asserting each tick, drain-restores on hide/Esc/error/task-end/shutdown/deinit/deactivate and on any hardware mouse move (synthetic posts do not reach the monitors, so any event means the user took the pointer), and drains unconditionally at launch to heal a hide leaked by a crashed predecessor (`CursorOverlay.swift`).
+- Logs live in `~/Library/Logs/Butler` with live `hud.log`/`daemon.log` plus dated archives, dir `0700` / files `0600`, a per-file size cap, structural redaction of labeled sensitive fields and URLs with `scrubSecrets` as a second net, and retention defaulting to Keep forever — pruning only after an explicit finite choice, via a pure filename-date function that never deletes today's file or transcripts (`AppLogger.swift`).
+- The client decodes the error envelope into typed errors with cause plus next step, scrubs and caps text, and uses 0.5s probes / 5s interactive / 3s poll timeouts with networking off the main actor (`ButlerClient.swift`).
+
 ## Trust boundaries
 
 - Loopback-only bind; dashboard token in the URL fragment; Bearer auth compared as raw latin1 bytes with `timingSafeEqual` and fails closed on a blank token (`resolveToken`, `authenticated` in `src/server.ts`).
@@ -64,8 +75,10 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 
 ## Async and error boundaries
 
-- Dashboard refresh is polling-based; provider calls use `AbortSignal.timeout(120_000)` combined with the task abort signal.
-- `BadRequestError` and `InvalidBrowserSpaceError` map to HTTP 400; `BrowserSpaceInUseError` to 409; other errors to 500 (`src/server.ts:504`).
+- The setup dashboard loads once with no polling; provider calls use `AbortSignal.timeout(120_000)` combined with the task abort signal.
+- Errors use the envelope `{error:{code,message,hint}}` from `sendError` (`src/server.ts:22`). `BadRequestError` and `InvalidBrowserSpaceError` map to 400, `BrowserSpaceInUseError` to 409, unconfigured provider/model to 409 with codes `no_provider` / `no_model`, and classified provider failures to 502 with codes `provider_auth` (401/403), `provider_endpoint` (404), `provider_rate_limited` (429), `provider_outage` (5xx), `provider_unreachable` (network/timeout) — see `src/providers/types.ts`.
+- Locally knowable failures (`missing_key`, `invalid_base_url`, `no_provider`, `no_model`) fail before any network call.
+- Other errors return a fixed generic 500 body; the server logs one bounded line with URLs and filesystem paths redacted and no stack trace, because the app captures engine stderr into the persisted `daemon.log` (`src/server.ts:553`).
 
 ## Verification
 
@@ -73,3 +86,4 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 - Dashboard markup tests: `test/server.test.ts:341` (setup console) and `test/server.test.ts:435` (power-source picker). Provider preset tests: `test/providers.test.ts`; catalog, probe and preset-attach tests: `test/power-sources.test.ts`.
 - Security audit 2026-12-25: all 23 actionable tickets fixed via PRs #44-#47 (`audit.md`); CI workflow added in `.github/workflows/ci.yml`.
 - Blood gate: `.github/workflows/blood.yml` (check/lint/test on ubuntu; dispatch-only macOS build + `test/butler-native-motion.swift` parity). Blood tests are pure (no CoreGraphics execution) so they run on Linux.
+- Swift check suites run via `swiftc` with all HUD sources; fifteen suites are listed in the `swift-checks` job of `.github/workflows/ci.yml`, which is `workflow_dispatch`-only because the account has no macOS runners, so they are verified locally on the merged state. Release packaging: `macos/ButlerHUD/build-app.sh` then `package-release.sh` (Developer ID signing, refuses ad-hoc); `scripts/run-butler.sh` starts from source with the user's exported keys, `scripts/smoke-blood.sh` smoke-tests the Blood binary and daemon and explains a port conflict with the installed app.
