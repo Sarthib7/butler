@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { argsAreTainted, classifyBash } from "../src/core/policy.js";
@@ -387,5 +387,25 @@ test("stopping ActionRunner during async readback does not leave a phantom appro
   } finally {
     await runner.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("glob metacharacters never classify as T0 read-only (V5)", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-glob-"));
+  const outside = mkdtempSync(path.join(tmpdir(), "butler-glob-secret-"));
+  try {
+    const workspace = assertWorkspace(root);
+    symlinkSync(outside, path.join(root, "notes"));
+    writeFileSync(path.join(outside, "id_rsa"), "secret");
+    for (const command of ["cat *", "cat notes/*", "ls ?", "cat {a,b}", "cat [ab]*"]) {
+      assert.notEqual(classifyBash(command, workspace).tier, "T0", command);
+    }
+    // Plain workspace reads stay T0; the fix must not over-block.
+    assert.equal(classifyBash("cat notes.txt", workspace).tier, "T0");
+    // A symlink that escapes the workspace is still rejected by path resolution.
+    assert.notEqual(classifyBash("cat notes/id_rsa", workspace).tier, "T0");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
