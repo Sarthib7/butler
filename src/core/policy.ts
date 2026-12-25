@@ -77,7 +77,15 @@ function simpleTokens(command: string): string[] {
 }
 
 function unsafePathToken(token: string): boolean {
-  return token.startsWith("-") || token.startsWith("~") || token.includes("\0") || token.split(/[\\/]+/).includes("..");
+  return (
+    token.startsWith("-") ||
+    token.startsWith("~") ||
+    token.includes("\0") ||
+    // Glob and brace metacharacters expand inside /bin/sh after classification, and a wildcard
+    // can pull symlinked or outside paths into a "read-only" command, so they are never T0.
+    /[*?[\]{}]/.test(token) ||
+    token.split(/[\\/]+/).includes("..")
+  );
 }
 
 function pathInsideWorkspace(workspaceReal: string, token: string): boolean {
@@ -156,9 +164,17 @@ export function containsCardNumber(text: string): boolean {
   return matches.some((match) => luhnValid(digitsOnly(match)));
 }
 
+/** Key names that carry credentials, matched as substrings: pages and MCP servers rename keys (access_token, authorization) to slip past exact-name checks. */
+const secretKeyPattern = /pass|secret|token|api.?key|auth|credential|cvv|cvc/i;
+/** Unmistakable credential value shapes (OpenAI-style keys, AWS access key IDs, GitHub/Slack/Google tokens, JWTs). */
+const secretValuePattern = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\beyJhbGciOi[A-Za-z0-9_-]{10,}/;
+
 function inspectString(key: string | undefined, value: string): string | undefined {
   if (containsCardNumber(value)) return "payment card numbers are never automated";
-  if (key && /^(password|passcode|secret|api[_-]?key|token|cvv|cvc)$/i.test(key)) {
+  if (secretValuePattern.test(value)) {
+    return "passwords, tokens, API keys, and card security codes are never automated";
+  }
+  if (key && secretKeyPattern.test(key)) {
     return "passwords, tokens, API keys, and card security codes are never automated";
   }
   return undefined;
@@ -205,17 +221,21 @@ function normalize(text: string): string {
   return decodeRepeated(text).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-/** Detect data-derived arguments. This is intentionally conservative but not perfect; providers see tool output before this check. */
+/** Detect data-derived arguments. Short untrusted outputs (>= 8 normalized chars) taint only exact copies; longer ones taint substring matches, so short secrets copied out of a page still escalate. */
 export function argsAreTainted(args: JsonValue, untrustedTexts: string[]): boolean {
   if (untrustedTexts.length === 0) return false;
-  const normalizedSources = untrustedTexts.map(normalize).filter((text) => text.length >= 24);
+  const normalizedSources = untrustedTexts.map(normalize).filter((text) => text.length >= 8);
   if (normalizedSources.length === 0) return false;
 
   const check = (value: JsonValue): boolean => {
     if (typeof value === "string") {
       const needle = normalize(value);
-      if (needle.length < 24) return false;
-      return normalizedSources.some((source) => source.includes(needle) || (needle.length >= 64 && needle.includes(source)));
+      if (needle.length < 8) return false;
+      return normalizedSources.some((source) =>
+        source.length >= 24
+          ? source.includes(needle) || (needle.length >= 64 && needle.includes(source))
+          : source === needle,
+      );
     }
     if (Array.isArray(value)) return value.some(check);
     if (typeof value === "object" && value !== null) return Object.values(value).some(check);
