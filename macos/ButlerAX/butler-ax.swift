@@ -4,6 +4,8 @@ import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.hid
+import ScreenCaptureKit
+import CryptoKit
 
 struct UIElementOut: Encodable {
   var ref = ""
@@ -493,6 +495,112 @@ let keyMap: [String: CGKeyCode] = [
   "left": 123, "right": 124, "down": 125, "up": 126,
 ]
 
+// MARK: - Live screen stream (interim reference implementation)
+
+/*
+ LIVE SCREEN PROTOCOL (keep in sync with the header comment in src/runtime/stream.ts;
+ a Blood-built capture binary will replace this subcommand behind the same wire format).
+
+   argv:  butler-ax stream <fps> <maxWidth> <quality>
+          fps 1-4 integer, maxWidth 640-1920 integer, quality 0.3-0.95.
+   stdout NDJSON, one JSON object per line:
+          {"t": <epoch ms>, "hash": "<sha256 hex of the JPEG bytes>",
+           "mediaType": "image/jpeg", "data": "<base64 JPEG>", "seq": <optional, ignored>}
+          - the reader assigns its own monotonic seq; unknown fields are ignored;
+          - lines that are not a valid frame are skipped silently;
+          - a frame whose hash equals the previous emitted frame is not re-emitted;
+          - a fatal problem is one line {"error": "<message>"} followed by exit code 2
+            (same exit for bad args or an unsupported macOS).
+   signals: exits 0 on SIGTERM/SIGINT; the reader escalates to SIGKILL after 2 s.
+   storage: nothing is written to disk; frames exist only in stdout lines.
+
+ Interim capture method: a timed loop per frame — SCScreenshotManager.captureImage on the
+ main display (ScreenCaptureKit, requires Screen Recording permission; this SDK obsoletes
+ CGDisplayCreateImage/CGWindowListCreateImage, so hosts older than macOS 14 get the JSON
+ error + exit 2 like any unsupported host). Downscale via SCStreamConfiguration width/height,
+ JPEG encode + SHA-256 dedup here. A Blood binary replaces this loop later, same wire format.
+*/
+
+struct StreamFrameOut: Encodable {
+  let t: Int64
+  let hash: String
+  let mediaType: String
+  let data: String
+}
+
+func streamFail(_ message: String) -> Never {
+  if let data = try? JSONEncoder().encode(["error": message]) {
+    var line = data
+    line.append(contentsOf: "\n".utf8)
+    FileHandle.standardOutput.write(line)
+  }
+  exit(2)
+}
+
+var streamShouldExit = false
+func streamSignalHandler(_: Int32) { streamShouldExit = true }
+
+func streamLoop(fps: Int, maxWidth: Int, quality: Double) -> Never {
+  guard fps >= 1, fps <= 4 else { streamFail("fps must be an integer from 1 to 4") }
+  guard maxWidth >= 640, maxWidth <= 1920 else { streamFail("maxWidth must be an integer from 640 to 1920") }
+  guard quality >= 0.3, quality <= 0.95 else { streamFail("quality must be a number from 0.3 to 0.95") }
+  guard #available(macOS 14, *) else {
+    streamFail("live screen streaming requires macOS 14 or newer (ScreenCaptureKit screenshot API)")
+  }
+  signal(SIGTERM, streamSignalHandler)
+  signal(SIGINT, streamSignalHandler)
+  var shareable: SCShareableContent?
+  let contentGate = DispatchSemaphore(value: 0)
+  SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { result, _ in
+    shareable = result
+    contentGate.signal()
+  }
+  contentGate.wait()
+  guard let content = shareable,
+        let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
+    streamFail("no capturable display; grant Screen Recording permission (System Settings -> Privacy & Security -> Screen Recording)")
+  }
+  let config = SCStreamConfiguration()
+  let scale = min(1.0, Double(maxWidth) / Double(display.width))
+  config.width = max(1, Int((Double(display.width) * scale).rounded()))
+  config.height = max(1, Int((Double(display.height) * scale).rounded()))
+  config.showsCursor = true
+  let filter = SCContentFilter(display: display, excludingWindows: [])
+  let interval = 1.0 / Double(fps)
+  var lastHash = ""
+  var nextTick = ProcessInfo.processInfo.systemUptime
+  while !streamShouldExit {
+    nextTick += interval
+    var frameImage: CGImage?
+    let frameGate = DispatchSemaphore(value: 0)
+    SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, _ in
+      frameImage = image
+      frameGate.signal()
+    }
+    frameGate.wait()
+    guard let image = frameImage else {
+      streamFail("screen capture failed; grant Screen Recording permission (System Settings -> Privacy & Security -> Screen Recording)")
+    }
+    guard let jpeg = NSBitmapImageRep(cgImage: image)
+      .representation(using: .jpeg, properties: [.compressionFactor: quality]) else {
+      streamFail("jpeg encoding failed")
+    }
+    let hash = SHA256.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
+    if hash != lastHash {
+      lastHash = hash
+      let frame = StreamFrameOut(t: Int64(Date().timeIntervalSince1970 * 1000),
+                                 hash: hash, mediaType: "image/jpeg",
+                                 data: jpeg.base64EncodedString())
+      guard var data = try? JSONEncoder().encode(frame) else { streamFail("json encode failed") }
+      data.append(contentsOf: "\n".utf8)
+      FileHandle.standardOutput.write(data)
+    }
+    let wait = nextTick - ProcessInfo.processInfo.systemUptime
+    if wait > 0 { Thread.sleep(forTimeInterval: wait) } else { nextTick = ProcessInfo.processInfo.systemUptime }
+  }
+  exit(0)
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 let cmd = args.first ?? "tree"
 
@@ -654,6 +762,12 @@ case "press":
       emitJson(MouseActionOut(start: PointOut(x: moved.start.x, y: moved.start.y), end: PointOut(x: clicked.end.x, y: clicked.end.y), method: "CGEventClick"))
     }
   }
+
+case "stream":
+  guard args.count == 4, let fps = Int(args[1]), let maxWidth = Int(args[2]), let quality = Double(args[3]) else {
+    streamFail("usage: butler-ax stream <fps 1-4> <maxWidth 640-1920> <quality 0.3-0.95>")
+  }
+  streamLoop(fps: fps, maxWidth: maxWidth, quality: quality)
 
 case "key":
   guard args.count >= 2 else { fail("usage: butler-ax key <key> [modifiersCsv]") }

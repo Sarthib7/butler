@@ -10,6 +10,7 @@ import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
 import { AuthorityStore } from "./authority.js";
+import { ScreenStream, screenStreamTool } from "./stream.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -26,12 +27,15 @@ export interface TaskRecord {
   actions: ActionExecution[];
   telemetry?: TaskTelemetry;
   browserSpace?: string;
+  /** Whether the live screen was requested for this task. */
+  live?: boolean;
 }
 
 interface RunningTask {
   record: TaskRecord;
   abort: AbortController;
   actionRunner?: ActionRunner;
+  stream?: ScreenStream;
 }
 
 export function sanitizeProviderPatch(patch: Partial<ProviderConfig> | undefined): Partial<ProviderConfig> {
@@ -60,6 +64,7 @@ export interface StartTaskOptions {
   provider?: Partial<ProviderConfig>;
   maxSteps?: number;
   auto?: boolean;
+  live?: boolean;
   browserSpace?: string;
 }
 
@@ -217,8 +222,8 @@ export class ButlerService {
     }
     const id = randomUUID();
     const abort = new AbortController();
-    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}) };
-    const running = { record, abort };
+    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}), ...(options.live === true ? { live: true } : {}) };
+    const running: RunningTask = { record, abort };
     const spacePath = space ? browserSpacePath(this.config.workspace, space, true) : undefined;
     let releaseLock: (() => void) | undefined;
     if (space && spacePath) {
@@ -240,10 +245,16 @@ export class ButlerService {
     record.startedAt = Date.now();
     const transcriptPath = this.transcriptPath(id);
     record.transcriptPath = transcriptPath;
+    const liveStream = this.config.policy.liveStream;
     let actionRunner: ActionRunner | undefined;
+    let stream: ScreenStream | undefined;
     let status: "completed" | "failed" | "max_steps" = "failed";
     try {
       if (record.browserSpace) browserSpacePath(this.config.workspace, record.browserSpace);
+      if (options.live === true) {
+        stream = new ScreenStream(liveStream, { cwd: this.config.workspace });
+        running.stream = stream;
+      }
       actionRunner = new ActionRunner({
         workspace: this.config.workspace,
         broker: this.broker,
@@ -253,8 +264,21 @@ export class ButlerService {
         signal: abort.signal,
         taskId: id,
         authority: this.authority,
+        ...(stream ? { extraTools: [screenStreamTool(stream, liveStream)] } : {}),
       });
       running.actionRunner = actionRunner;
+      if (stream) {
+        // Watching the screen is consented to once, per task, through the same digest-bound
+        // proposal path as every other action. A decline, a timeout, or a helper that cannot
+        // start leaves the task running with no stream instead of failing it.
+        const gate = await actionRunner.executeToolCall("screen.stream", { fps: liveStream.fps });
+        if (gate.status === "executed" && stream.error === null) actionRunner.record({ type: "stream_start", fps: liveStream.fps });
+        else {
+          await stream.stop();
+          delete running.stream;
+          stream = undefined;
+        }
+      }
       const providerConfig: ProviderConfig = {
         ...this.config.provider,
         ...sanitizeProviderPatch(options.provider),
@@ -267,6 +291,7 @@ export class ButlerService {
         actionRunner,
         taskId: id,
         maxSteps: options.maxSteps ?? this.config.policy.maxSteps,
+        ...(stream ? { stream, liveMaxAgeMs: liveStream.maxAgeMs } : {}),
         ...(auto ? { auto: true } : {}),
         ...(providerConfig.maxTokens !== undefined ? { maxTokens: providerConfig.maxTokens } : {}),
         ...(providerConfig.temperature !== undefined ? { temperature: providerConfig.temperature } : {}),
@@ -279,6 +304,11 @@ export class ButlerService {
     } catch (error) {
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
+      if (stream) {
+        await stream.stop().catch(() => {});
+        actionRunner?.record({ type: "stream_end", frames: stream.frames });
+        delete running.stream;
+      }
       await actionRunner?.close().catch(() => {});
       try {
         releaseLock?.();
@@ -305,6 +335,7 @@ export class ButlerService {
     sweep();
     running.record.status = "stopped";
     await running.actionRunner?.stop().catch(() => {});
+    await running.stream?.stop().catch(() => {});
     // A proposal can cross the broker registration while the first sweep runs. Sweep again
     // after the runner is stopped so no phantom approval outlives the task.
     sweep();

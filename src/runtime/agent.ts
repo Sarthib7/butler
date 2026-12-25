@@ -3,6 +3,7 @@ import type { AssistantResponse, ChatMessage, ChatProvider, ContentPart, Provide
 import { canonicalToolName, providerToolName, publicToolSpecs } from "../tools/registry.js";
 import type { ToolDefinition } from "../tools/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
+import { frameLabel, frameRefEvent, type LiveFrameSource } from "./stream.js";
 import { matchInstantCommand } from "./instant.js";
 
 const SYSTEM_PROMPT = `You are Butler, a local computer-use coordination agent.
@@ -58,6 +59,8 @@ export function capImageParts(messages: ChatMessage[], keep = FRAME_WINDOW_SIZE)
   });
 }
 
+const DEFAULT_LIVE_MAX_AGE_MS = 5_000;
+
 export interface StepTelemetry {
   step: number;
   inferenceMs: number;
@@ -97,6 +100,8 @@ export interface AgentRunnerOptions {
   taskId: string;
   maxSteps?: number;
   auto?: boolean;
+  stream?: LiveFrameSource;
+  liveMaxAgeMs?: number;
   maxTokens?: number;
   temperature?: number;
   onAction?: (action: ActionExecution) => void;
@@ -105,6 +110,7 @@ export interface AgentRunnerOptions {
 
 export class AgentRunner {
   private actions: ActionExecution[] = [];
+  private lastFrameSeq = -1;
 
   constructor(private readonly options: AgentRunnerOptions) {}
 
@@ -114,6 +120,7 @@ export class AgentRunner {
     const taskNumber = 1;
     const { actionRunner, provider } = this.options;
     this.actions = [];
+    this.lastFrameSeq = -1;
     actionRunner.record({ type: "task_start", task: taskNumber, text: prompt });
     if (this.options.auto) {
       actionRunner.record({ type: "auto_mode", on: true, scope: { type: "task" } });
@@ -148,6 +155,7 @@ export class AgentRunner {
         for (let step = 1; step <= maxSteps; step += 1) {
           if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
           completedSteps = step;
+          this.attachLiveFrame(messages);
           const metrics: StepTelemetry = { step, inferenceMs: 0, toolCalls: 0 };
           steps.push(metrics);
           const inferenceStartedAt = performance.now();
@@ -214,6 +222,24 @@ export class AgentRunner {
       telemetry,
       ...(actionRunner.options.transcriptPath ? { transcriptPath: actionRunner.options.transcriptPath } : {}),
     };
+  }
+
+  private attachLiveFrame(messages: ChatMessage[]): void {
+    const stream = this.options.stream;
+    if (!stream) return;
+    const frame = stream.latest();
+    if (!frame || frame.seq <= this.lastFrameSeq) return;
+    const maxAgeMs = this.options.liveMaxAgeMs ?? DEFAULT_LIVE_MAX_AGE_MS;
+    if (Date.now() - frame.t > maxAgeMs) return;
+    this.lastFrameSeq = frame.seq;
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: frameLabel(frame) },
+        { type: "image", mediaType: frame.mediaType, data: frame.data },
+      ],
+    });
+    this.options.actionRunner.record(frameRefEvent(frame));
   }
 
   private async executeProviderCall(call: ProviderToolCall): Promise<ChatMessage> {

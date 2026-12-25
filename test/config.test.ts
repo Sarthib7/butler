@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadConfig } from "../src/config.js";
+import { defaultConfig, loadConfig } from "../src/config.js";
 import { providerConfigFromEnv } from "../src/providers/index.js";
 
 test("default provider is DeepSeek with DEEPSEEK_API_KEY", () => {
@@ -70,6 +70,33 @@ test("config file cannot point the provider at a remote host or an arbitrary env
     assert.equal(loadConfig(file).provider.baseUrl, "https://api.deepseek.com");
   } finally {
     if (oldFlag === undefined) delete process.env.BUTLER_ALLOW_REMOTE_PROVIDER; else process.env.BUTLER_ALLOW_REMOTE_PROVIDER = oldFlag;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("liveStream policy defaults and range validation", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "butler-config-live-"));
+  try {
+    assert.deepEqual(defaultConfig(root).policy.liveStream, { fps: 2, maxWidth: 1280, quality: 0.7, maxAgeMs: 5_000 });
+    const file = path.join(root, "config.json");
+    const write = (liveStream: Record<string, unknown>) => writeFileSync(file, JSON.stringify({ workspace: root, policy: { liveStream } }));
+    write({ fps: 3 });
+    assert.deepEqual(loadConfig(file).policy.liveStream, { fps: 3, maxWidth: 1280, quality: 0.7, maxAgeMs: 5_000 });
+    write({ fps: 4, maxWidth: 640, quality: 0.95, maxAgeMs: 30_000 });
+    assert.deepEqual(loadConfig(file).policy.liveStream, { fps: 4, maxWidth: 640, quality: 0.95, maxAgeMs: 30_000 });
+    write({ fps: 9 });
+    assert.throws(() => loadConfig(file), /policy.liveStream.fps/);
+    write({ maxWidth: 320 });
+    assert.throws(() => loadConfig(file), /policy.liveStream.maxWidth/);
+    write({ quality: 0.1 });
+    assert.throws(() => loadConfig(file), /policy.liveStream.quality/);
+    write({ maxAgeMs: 500 });
+    assert.throws(() => loadConfig(file), /policy.liveStream.maxAgeMs/);
+    write({ fps: "2" });
+    assert.throws(() => loadConfig(file), /policy.liveStream.fps/);
+    write({ unknown: 1 });
+    assert.throws(() => loadConfig(file), /policy.liveStream/);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
