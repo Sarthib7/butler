@@ -25,12 +25,15 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 
 ## Trust boundaries
 
-- Loopback-only bind; dashboard token in the URL fragment; Bearer auth compared with `timingSafeEqual` (`src/server.ts:154`).
+- Loopback-only bind; dashboard token in the URL fragment; Bearer auth compared as raw latin1 bytes with `timingSafeEqual` and fails closed on a blank token (`resolveToken`, `authenticated` in `src/server.ts`).
 - Approvals bind to the action digest; the approval channel is server-assigned, never client-asserted. T3 rejects API approval in the kernel. The setup dashboard does not render approvals; the HUD and CLI are the approval surfaces.
 - No raw API keys in config or requests; `apiKeyEnv` names an environment variable only.
-- Attach accepts loopback base URLs only; raw `apiKey` bodies are rejected; endpoint changes never inherit the previous key variable.
+- Attach accepts loopback base URLs only; raw `apiKey` bodies are rejected; endpoint changes never inherit the previous key variable. Config-file remote baseUrls throw unless `BUTLER_ALLOW_REMOTE_PROVIDER=1`; `apiKeyEnv` names must match `*_API_KEY` or `BUTLER_*` (`assertProviderBaseUrl`/`assertApiKeyEnvName` in `src/config.ts`).
 - Providers refuse HTTP redirects so keys cannot leak to another host.
 - Tool output from pages, files, and shell is untrusted data; taint handling stays in `src/runtime/actions.ts`.
+- MCP stdio spawn requires absolute `command`/`cwd`, string args, and an env-name denylist; MCP schemas are sanitized (caps, `additionalProperties:false`) before exposure (`src/tools/mcp.ts`).
+- The app-managed daemon receives token and API key as one JSON line on stdin, never in the spawn environment (`src/cli.ts`, `DaemonManager.swift`).
+- Page-supplied labels/roles cannot lower tiers: camelCase compound money verbs grade T3, credential type/autocomplete outranks ARIA role, glob metacharacters are never T0, and control-file writes (`butler.config.json`, `.git/*`) are T3 (`src/core/kernel.ts`, `src/core/policy.ts`, `src/tools/browser.ts`, `src/tools/files.ts`).
 
 ## Data and state
 
@@ -44,5 +47,6 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 
 ## Verification
 
-- Build: `npm run build`. Tests: `npm test` (137 tests; browser integration gated by `BUTLER_BROWSER_TEST=1`).
+- Build: `npm run build`. Tests: `npm test` (168 tests; browser integration gated by `BUTLER_BROWSER_TEST=1`).
 - Dashboard markup test: `test/server.test.ts:339`. Provider preset tests: `test/providers.test.ts`.
+- Security audit 2026-12-25: all 23 actionable tickets fixed via PRs #44-#47 (`audit.md`); CI workflow added in `.github/workflows/ci.yml`.

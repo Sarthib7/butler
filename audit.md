@@ -5,7 +5,7 @@ Branch: `feat/landing-page`, base `0c794c4`, dirty working tree
 Scope: full repository, read-only audit
 Confidence gate: >= 8/10 (daily mode)
 Provenance tags: `[VERIFIED]` = exact code read or local check run; `[INFERRED]` = reasoned, not executed.
-Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
+Status: 23 of 25 tickets fixed (PRs #44-#47, merged 2026-12-25); V9 accepted design risk; V15 deferred.
 
 ## Execution status (2026-12-25)
 
@@ -48,7 +48,7 @@ Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
 
 ### V1: Payment button labels downgrade T3 to T1
 
-**Severity:** HIGH | **Confidence:** 10/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 10/10 | **Status:** fixed (PR #44, merged)
 **Location:** `src/core/kernel.ts:40-47`, `:50-99`, `:113-116`; `src/tools/browser.ts:369-370`, `:926`
 **Category:** OWASP A06 Insecure Design / STRIDE Elevation of Privilege
 
@@ -60,7 +60,7 @@ Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
 
 ### V2: Taint detection misses short and non-bash data flows
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #44, merged)
 **Location:** `src/core/policy.ts:209-225`; `src/runtime/actions.ts:92-96`, `:137`
 **Category:** OWASP A06 Insecure Design / STRIDE Information Disclosure
 
@@ -72,7 +72,7 @@ Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
 
 ### V3: Empty `BUTLER_TOKEN` disables authentication
 
-**Severity:** HIGH | **Confidence:** 10/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 10/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/server.ts:174-179`, `:196`
 **Category:** OWASP A07 Authentication Failures
 
@@ -84,7 +84,7 @@ Status: 25 tickets open. Execution handoff in `HANDOFF.md`.
 
 ### V4: Arbitrary `apiKeyEnv` exfiltrates environment secrets
 
-**Severity:** HIGH | **Confidence:** 10/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 10/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/config.ts:41-44`; `src/runtime/service.ts:199-209`; `src/providers/openai.ts:42-49`; `src/providers/anthropic.ts:44-55`; `src/server.ts:225-263`
 **Category:** OWASP A02 Security Misconfiguration / STRIDE Information Disclosure
 
@@ -96,7 +96,7 @@ Config merge accepts any `baseUrl` and any `apiKeyEnv` name. `attachProvider` va
 
 ### V5: Glob expansion bypasses T0 shell classification
 
-**Severity:** HIGH | **Confidence:** 9/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 9/10 | **Status:** fixed (PR #44, merged)
 **Location:** `src/core/policy.ts:94`, `:98-106`, `:128-131`; `src/tools/bash.ts:43-46`, `:55`
 **Category:** OWASP A05 Injection / STRIDE Elevation of Privilege
 
@@ -108,7 +108,7 @@ Config merge accepts any `baseUrl` and any `apiKeyEnv` name. `attachProvider` va
 
 ### V6: `browser.screenshot` T0 overwrites workspace files
 
-**Severity:** HIGH | **Confidence:** 9/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 9/10 | **Status:** fixed (PR #45, merged)
 **Location:** `src/tools/browser.ts:819-830`, registry entry near `:829`
 **Category:** OWASP A01 Broken Access Control / STRIDE Tampering
 
@@ -120,7 +120,7 @@ Config merge accepts any `baseUrl` and any `apiKeyEnv` name. `attachProvider` va
 
 ### V7: Page-supplied `role` overrides password detection
 
-**Severity:** HIGH | **Confidence:** 9/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 9/10 | **Status:** fixed (PR #45, merged)
 **Location:** `src/tools/browser.ts:332-348`, `:954-959`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -132,7 +132,7 @@ Config merge accepts any `baseUrl` and any `apiKeyEnv` name. `attachProvider` va
 
 ### V8: Page-supplied `role` downgrades click risk tier
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #44, merged)
 **Location:** `src/tools/browser.ts:369`, `:923`; `src/core/kernel.ts:73`, `:113-116`
 **Category:** OWASP A06 Insecure Design / STRIDE Elevation of Privilege
 
@@ -156,7 +156,7 @@ REST maps a >=8-character prefix of the public digest to `via: "key"`, which byp
 
 ### V10: Raw internal error messages over REST
 
-**Severity:** MEDIUM | **Confidence:** 10/10 | **Status:** open
+**Severity:** INFO | **Confidence:** 10/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/server.ts:403-407`, `:200`, `:399`
 **Category:** OWASP A09 Security Logging and Alerting Failures / STRIDE Information Disclosure
 
@@ -168,7 +168,7 @@ The catch-all returns `error.message` verbatim in HTTP 500 bodies. `readFileSync
 
 ### V11: `timingSafeEqual` throws on non-ASCII Authorization headers
 
-**Severity:** LOW | **Confidence:** 10/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 10/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/server.ts:174-179`, `:406`
 **Category:** OWASP A10 Mishandling of Exceptional Conditions
 
@@ -180,7 +180,7 @@ The catch-all returns `error.message` verbatim in HTTP 500 bodies. `readFileSync
 
 ### V12: Windows `press_element` has no snapshot binding
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** LOW | **Confidence:** 10/10 | **Status:** fixed (PR #45, merged)
 **Location:** `src/tools/desktop-windows.ts:129`; `windows/butler-uia.ps1:396-402`; compare `src/tools/desktop.ts:772-779`
 **Category:** OWASP A08 Software or Data Integrity Failures / STRIDE Tampering
 
@@ -192,7 +192,7 @@ The catch-all returns `error.message` verbatim in HTTP 500 bodies. `readFileSync
 
 ### V13: Exact-key regex misses prefixed secret keys
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #44, merged)
 **Location:** `src/core/policy.ts:159-165`; `src/runtime/actions.ts:129`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -204,7 +204,7 @@ The catch-all returns `error.message` verbatim in HTTP 500 bodies. `readFileSync
 
 ### V14: MCP tool schemas do not forbid extra properties
 
-**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/tools/mcp.ts:230-240`; `src/tools/registry.ts:64`
 **Category:** OWASP A05 Injection / STRIDE Elevation of Privilege
 
@@ -216,7 +216,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V15: DNS rebinding between Node and Chrome resolvers
 
-**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** deferred (approved: DNS-pinned proxy needs a larger architecture change)
 **Location:** `src/tools/browser.ts:615`, `:444-449`
 **Category:** OWASP A10 Mishandling of Exceptional Conditions / STRIDE Information Disclosure
 
@@ -228,7 +228,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V16: `fs.read` T0 reads `.butler` runtime state and browser profiles
 
-**Severity:** HIGH | **Confidence:** 10/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 10/10 | **Status:** fixed (PR #45, merged)
 **Location:** `src/tools/files.ts:19-67`; `src/core/policy.ts:28-31`; `src/core/workspace.ts:29-35`
 **Category:** OWASP A01 Broken Access Control / STRIDE Information Disclosure
 
@@ -240,7 +240,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V17: `fs.write` T2 auto-overwrites workspace control files
 
-**Severity:** HIGH | **Confidence:** 9/10 | **Status:** open
+**Severity:** HIGH | **Confidence:** 9/10 | **Status:** fixed (PR #45, merged)
 **Location:** `src/tools/files.ts:130-151`; `src/runtime/authority.ts:62-73`; `src/runtime/service.ts:264`; `src/core/kernel.ts:284-287`
 **Category:** OWASP A06 Insecure Design / STRIDE Tampering
 
@@ -252,7 +252,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V18: MCP config spawns arbitrary command and env
 
-**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/tools/mcp.ts:58-67`; `src/config.ts:64-72`
 **Category:** OWASP A03 Software Supply Chain Failures / STRIDE Elevation of Privilege
 
@@ -264,7 +264,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V19: MCP input schema descriptions are not capped
 
-**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 8/10 | **Status:** fixed (PR #46, merged)
 **Location:** `src/tools/mcp.ts:220-240`; `src/runtime/agent.ts:96-100`
 **Category:** OWASP A05 Injection / STRIDE Elevation of Privilege
 
@@ -276,7 +276,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V20: Keychain API key and bearer token placed in daemon environment
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #47, merged)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/DaemonManager.swift:173-186`; `src/tools/process.ts:157-179`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -290,7 +290,7 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 ### V21: HUD interpolates server IDs into URLs with bearer token
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #47, merged)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/ButlerClient.swift:111-122`, `:154`, `:164`, `:177`
 **Category:** OWASP A10 Mishandling of Exceptional Conditions / STRIDE Information Disclosure
 
@@ -304,7 +304,7 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 ### V22: Legacy plaintext OpenAI key file not removed after Keychain import
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #47, merged)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/AppSettings.swift:264-296`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -318,7 +318,7 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 ### V23: Release script silently falls back to ad-hoc signing
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (PR #47, merged)
 **Location:** `macos/ButlerHUD/package-release.sh:7-12`, `:48-50`, `:59`; `macos/ButlerHUD/build-app.sh:59-60`
 **Category:** OWASP A08 Software or Data Integrity Failures / STRIDE Tampering
 
@@ -332,7 +332,7 @@ When no Developer ID Application identity is found and `CODESIGN_IDENTITY` is un
 
 ### V24: `.gitignore` gaps allow secrets and build artifacts to be committed
 
-**Severity:** LOW | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** LOW | **Confidence:** 9/10 | **Status:** fixed (PR #47, merged)
 **Location:** `.gitignore:1-9`
 **Category:** OWASP A02 Security Misconfiguration
 
@@ -346,7 +346,7 @@ When no Developer ID Application identity is found and `CODESIGN_IDENTITY` is un
 
 ### V25: No CI workflows gate tests, audit, or signing
 
-**Severity:** LOW | **Confidence:** 10/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
+**Severity:** LOW | **Confidence:** 10/10 | **Status:** fixed (PR #47, merged)
 **Location:** `.github/workflows` (absent) `[VERIFIED]`
 **Category:** OWASP A03 Software Supply Chain Failures
 
