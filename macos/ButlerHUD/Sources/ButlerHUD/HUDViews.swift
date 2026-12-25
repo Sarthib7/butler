@@ -3,23 +3,124 @@ import Combine
 import QuartzCore
 import SwiftUI
 
-struct AudioBarsView: View {
+enum HUDIslandLayout {
+  static let panelWidth: CGFloat = 420
+  static let minHeight: CGFloat = 48
+  static let maxHeight: CGFloat = 200
+  static let notchGap: CGFloat = 6
+  static let menuBarGap: CGFloat = 16
+
+  static func isNotched(safeAreaTop: CGFloat, hasAuxiliaryAreas: Bool) -> Bool {
+    safeAreaTop > 0 || hasAuxiliaryAreas
+  }
+
+  static func clampedHeight(_ fittingHeight: CGFloat) -> CGFloat {
+    min(maxHeight, max(minHeight, fittingHeight))
+  }
+
+  static func frame(
+    screenFrame: NSRect, visibleFrame: NSRect,
+    safeAreaTop: CGFloat, hasAuxiliaryAreas: Bool, panelHeight: CGFloat
+  ) -> NSRect {
+    let x = screenFrame.midX - panelWidth / 2
+    let y: CGFloat
+    if isNotched(safeAreaTop: safeAreaTop, hasAuxiliaryAreas: hasAuxiliaryAreas) {
+      let notchDepth = safeAreaTop > 0 ? safeAreaTop : max(0, screenFrame.maxY - visibleFrame.maxY)
+      y = screenFrame.maxY - notchDepth - notchGap - panelHeight
+    } else {
+      y = visibleFrame.maxY - panelHeight - menuBarGap
+    }
+    return NSRect(x: x, y: y, width: panelWidth, height: panelHeight)
+  }
+}
+
+enum HUDTranscriptTail {
+  static let lineLimit = 3
+
+  static func tail(_ text: String, limit: Int = lineLimit) -> String {
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count > limit else { return text }
+    return lines.suffix(limit).joined(separator: "\n")
+  }
+}
+
+final class DotScopeHistory {
+  let capacity: Int
+  private var values: [Float]
+  private var head = 0
+  private(set) var count = 0
+
+  init(capacity: Int) {
+    self.capacity = max(1, capacity)
+    values = Array(repeating: 0, count: self.capacity)
+  }
+
+  func push(_ level: Float) {
+    values[head] = max(0, min(1, level))
+    head = (head + 1) % capacity
+    if count < capacity { count += 1 }
+  }
+
+  func sample(back offset: Int) -> Float {
+    guard offset >= 0, offset < count else { return 0 }
+    return values[(head - 1 - offset + capacity * 2) % capacity]
+  }
+}
+
+struct DotScopeView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let level: Float
-  private let weights: [CGFloat] = [0.25, 0.55, 0.9, 0.62, 1.0, 0.5, 0.3]
+  @State private var history = DotScopeHistory(capacity: 32)
+
+  private static let columns = 32
+  private static let rows = 5
+  private static let spacing: CGFloat = 3
 
   var body: some View {
-    HStack(spacing: 2.5) {
-      ForEach(weights.indices, id: \.self) { idx in
-        let height = max(3, min(20, CGFloat(level) * 24 * weights[idx]))
-        Capsule()
-          .fill(ButlerGlass.cyan)
-          .frame(width: 2.2, height: height)
-          .animation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.72), value: level)
+    Canvas { context, _ in
+      let centerRow = Double(Self.rows - 1) / 2
+      for column in 0..<Self.columns {
+        let sample = reduceMotion
+          ? history.sample(back: 0)
+          : history.sample(back: Self.columns - 1 - column)
+        let spread = Double(sample) * centerRow
+        for row in 0..<Self.rows {
+          let distance = abs(Double(row) - centerRow)
+          let lit = distance <= spread + 0.001
+          let intensity = lit ? 1 - distance / (spread + 1) : 0
+          let opacity = lit ? 0.35 + 0.65 * intensity : 0.10
+          let radius = 0.9 + 0.5 * intensity
+          let x = Self.spacing / 2 + CGFloat(column) * Self.spacing
+          let y = Self.spacing / 2 + CGFloat(row) * Self.spacing
+          let dot = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+          context.fill(Path(ellipseIn: dot), with: .color(ButlerGlass.cyan.opacity(opacity)))
+        }
       }
     }
-    .frame(height: 20)
+    .frame(width: CGFloat(Self.columns) * Self.spacing, height: CGFloat(Self.rows) * Self.spacing)
+    .onChange(of: level) { _, newLevel in history.push(newLevel) }
+    .onAppear { history.push(level) }
     .accessibilityHidden(true)
+  }
+}
+
+private struct TranscriptTailView: View {
+  let text: String
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView(.vertical, showsIndicators: false) {
+        Text(text.isEmpty ? "Listening…" : HUDTranscriptTail.tail(text))
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(.white.opacity(0.92))
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .id("transcript-tail")
+      }
+      .frame(height: 34)
+      .onChange(of: text) { _, _ in proxy.scrollTo("transcript-tail", anchor: .bottom) }
+      .onAppear { proxy.scrollTo("transcript-tail", anchor: .bottom) }
+    }
+    .help(text)
   }
 }
 
@@ -77,21 +178,33 @@ struct HUDPillView: View {
 
       case .listening, .working:
         let listening = state.phase == .listening
-        HStack(spacing: 12) {
-          if listening {
-            AudioBarsView(level: state.audioLevel)
-          } else {
-            OrbitalSpinner()
-              .frame(width: 30)
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 10) {
+            if listening {
+              DotScopeView(level: state.audioLevel)
+            } else {
+              OrbitalSpinner()
+              Text(state.currentActionLabel)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(state.currentActionLabel)
+            }
+            Spacer(minLength: 0)
+            if state.locked {
+              Image(systemName: "lock.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ButlerGlass.cyan)
+                .help("Hands-free locked — press Esc to release")
+                .accessibilityLabel("Hands-free locked")
+            }
+            takeOverButton
           }
-          Text(listening ? (state.transcript.isEmpty ? "Listening…" : state.transcript) : state.currentActionLabel)
-            .font(.system(size: 14, weight: .medium))
-            .lineLimit(1)
-            .truncationMode(listening ? .head : .middle)
-            .frame(width: 228, alignment: .leading)
-            .help(listening ? state.transcript : state.currentActionLabel)
-          takeOverButton
+          if listening {
+            TranscriptTailView(text: state.transcript)
+          }
         }
+        .frame(width: 388, alignment: .leading)
 
       case .approval:
         if let approval = state.pendingApproval {
@@ -110,6 +223,12 @@ struct HUDPillView: View {
               Text("Review action")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
+              if state.locked {
+                Image(systemName: "lock.fill")
+                  .font(.system(size: 10, weight: .semibold))
+                  .foregroundStyle(ButlerGlass.cyan)
+                  .accessibilityLabel("Hands-free locked")
+              }
               Spacer()
               takeOverButton
             }
@@ -169,7 +288,7 @@ struct HUDPillView: View {
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white.opacity(0.95))
             .lineLimit(3)
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .help(message)
           Button {
             state.dismiss()
@@ -192,7 +311,7 @@ struct HUDPillView: View {
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .lineLimit(3)
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
           Button {
             state.dismiss()
           } label: {
@@ -212,8 +331,8 @@ struct HUDPillView: View {
         .fill(
           LinearGradient(
             colors: [
-              Color(red: 0.115, green: 0.122, blue: 0.145).opacity(0.95),
-              Color(red: 0.048, green: 0.052, blue: 0.068).opacity(0.97),
+              Color(red: 0.115, green: 0.122, blue: 0.145).opacity(0.72),
+              Color(red: 0.048, green: 0.052, blue: 0.068).opacity(0.78),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -232,7 +351,7 @@ struct HUDPillView: View {
         .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
     }
     .environment(\.colorScheme, .dark)
-    .fixedSize()
+    .frame(width: HUDIslandLayout.panelWidth)
   }
 }
 
@@ -260,9 +379,8 @@ final class HUDPanelController {
 
   func setVisible(_ visible: Bool) {
     if visible {
-      let fitting = hostingView.fittingSize
-      let size = NSSize(width: max(240, fitting.width), height: max(48, fitting.height))
-      if !panel.isVisible || panel.frame.size != size { reposition(size: size) }
+      let height = HUDIslandLayout.clampedHeight(hostingView.fittingSize.height)
+      reposition(size: NSSize(width: HUDIslandLayout.panelWidth, height: height))
       if !panel.isVisible { panel.orderFrontRegardless() }
     } else if panel.isVisible {
       panel.orderOut(nil)
@@ -272,10 +390,14 @@ final class HUDPanelController {
   private func reposition(size: NSSize) {
     let mouse = NSEvent.mouseLocation
     let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
-    let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-    let x = visibleFrame.midX - size.width / 2
-    let y = visibleFrame.maxY - size.height - 16
-    let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+    let screenFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let frame = HUDIslandLayout.frame(
+      screenFrame: screenFrame,
+      visibleFrame: screen?.visibleFrame ?? screenFrame,
+      safeAreaTop: screen?.safeAreaInsets.top ?? 0,
+      hasAuxiliaryAreas: screen?.auxiliaryTopLeftArea != nil || screen?.auxiliaryTopRightArea != nil,
+      panelHeight: size.height
+    )
     if panel.frame != frame { panel.setFrame(frame, display: true) }
   }
 }

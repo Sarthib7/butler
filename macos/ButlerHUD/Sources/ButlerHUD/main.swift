@@ -44,6 +44,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       guard let self, self.requireEngine() else { return }
       self.state.toggleConversation()
     }
+    fnMonitor.onLockToggled = { [weak self] in
+      guard let self, self.requireEngine() else { return }
+      if self.state.locked {
+        self.state.endConversation()
+      } else {
+        self.state.lockIn()
+      }
+    }
     fnMonitor.onEscapePressed = { [weak self] in
       self?.state.takeOver()
     }
