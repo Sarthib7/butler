@@ -6,6 +6,8 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
   private let synthesizer = AVSpeechSynthesizer()
   private var onFinishedCallback: (@MainActor () -> Void)?
   var enabled: Bool = false
+  /// Tests set this to 0 to exercise TTS sequencing silently.
+  var volume: Float = 1.0
 
   override init() {
     super.init()
@@ -30,6 +32,7 @@ final class VoiceSpeaker: NSObject, AVSpeechSynthesizerDelegate {
     let utterance = AVSpeechUtterance(string: text)
     utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
     utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.06
+    utterance.volume = volume
     synthesizer.speak(utterance)
   }
 
