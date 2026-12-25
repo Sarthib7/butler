@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
@@ -385,6 +385,21 @@ export const desktopScrollTool: ToolDefinition = {
   },
 };
 
+const SCREENSHOT_IMAGE_CAP_BYTES = 4_194_304;
+const SCREENSHOT_LARGE_BYTES = 1_572_864;
+
+function imageMediaType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  return "image/png";
+}
+
+export function fileToBase64Image(filePath: string): { image?: { mediaType: string; data: string }; overCap: boolean } {
+  const size = statSync(filePath).size;
+  if (size > SCREENSHOT_IMAGE_CAP_BYTES) return { overCap: true };
+  return { image: { mediaType: imageMediaType(filePath), data: readFileSync(filePath).toString("base64") }, overCap: false };
+}
+
 export const desktopScreenshotTool: ToolDefinition = {
   name: "desktop.screenshot",
   description: "Capture the macOS screen into the workspace with screencapture.",
@@ -407,7 +422,17 @@ export const desktopScreenshotTool: ToolDefinition = {
     }
     mkdirSync(path.dirname(pathname), { recursive: true });
     await driver.screenshot(pathname, context);
-    return { content: `screenshot saved to ${relativeInsideWorkspace(context.workspace, pathname)}`, data: { path: relativeInsideWorkspace(context.workspace, pathname) } };
+    const relPath = relativeInsideWorkspace(context.workspace, pathname);
+    const encoded = fileToBase64Image(pathname);
+    let content = `screenshot saved to ${relPath}`;
+    if (encoded.overCap) content += " (frame exceeds 4 MB, image omitted)";
+    else if (statSync(pathname).size > SCREENSHOT_LARGE_BYTES) content += " (large frame)";
+    return {
+      content,
+      data: { path: relPath },
+      ...(encoded.image ? { image: encoded.image } : {}),
+      untrusted: true,
+    };
   },
 };
 

@@ -1,5 +1,5 @@
 import { capText, type JsonObject } from "../core/canonical.js";
-import type { AssistantResponse, ChatMessage, ChatProvider, ProviderToolCall } from "../providers/types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ContentPart, ProviderToolCall } from "../providers/types.js";
 import { canonicalToolName, providerToolName, publicToolSpecs } from "../tools/registry.js";
 import type { ToolDefinition } from "../tools/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
@@ -27,6 +27,36 @@ Rules:
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 
 When the task is complete, answer in one concise sentence suitable for speaking aloud.`;
+
+export const FRAME_WINDOW_SIZE = 3;
+
+const FRAME_OMITTED_TEXT = "[frame omitted]";
+
+function countImageParts(messages: ChatMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (Array.isArray(message.content)) count += message.content.filter((part) => part.type === "image").length;
+  }
+  return count;
+}
+
+export function capImageParts(messages: ChatMessage[], keep = FRAME_WINDOW_SIZE): ChatMessage[] {
+  const total = countImageParts(messages);
+  if (total <= keep) return messages;
+  let seen = 0;
+  return messages.map((message): ChatMessage => {
+    if (message.role === "system" || message.role === "assistant") return message;
+    if (typeof message.content === "string") return message;
+    const parts = message.content;
+    if (!parts.some((part) => part.type === "image")) return message;
+    const content: ContentPart[] = parts.map((part) => {
+      if (part.type !== "image") return part;
+      seen += 1;
+      return seen <= total - keep ? { type: "text", text: FRAME_OMITTED_TEXT } : part;
+    });
+    return { ...message, content };
+  });
+}
 
 export interface StepTelemetry {
   step: number;
@@ -125,7 +155,7 @@ export class AgentRunner {
           try {
             response = await provider.chat({
               model: this.options.model,
-              messages,
+              messages: capImageParts(messages),
               tools,
               ...(this.options.maxTokens !== undefined ? { maxTokens: this.options.maxTokens } : {}),
               ...(this.options.temperature !== undefined ? { temperature: this.options.temperature } : {}),
@@ -194,11 +224,15 @@ export class AgentRunner {
       this.options.onAction?.(action);
       const statusLine = `status: ${action.status}`;
       const body = action.output || action.result?.content || "";
+      const statusText = capText(`${statusLine}\n${body}`, 8_000).text;
+      const image = action.result?.image;
       return {
         role: "tool",
         toolCallId: call.id,
         name: call.name,
-        content: capText(`${statusLine}\n${body}`, 8_000).text,
+        content: image
+          ? [{ type: "text", text: statusText }, { type: "image", mediaType: image.mediaType, data: image.data }]
+          : statusText,
       };
     } catch (error) {
       return {
