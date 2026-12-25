@@ -32,8 +32,46 @@ function butlerAxBinary(): string | undefined {
   return existsSync(helperPath) ? helperPath : undefined;
 }
 
+const nativeBinaryWarnings = new Set<string>();
+const activeBinaryLogs = new Set<string>();
+
+/** BUTLER_NATIVE, when set to an absolute existing executable path, replaces butler-ax; invalid values fail closed with a one-time stderr warning. */
+function nativeBinary(): string | undefined {
+  const requested = process.env.BUTLER_NATIVE;
+  if (requested === undefined || requested === "") return undefined;
+  let reason: string | undefined;
+  if (!path.isAbsolute(requested)) reason = "not an absolute path";
+  else if (!existsSync(requested)) reason = "does not exist";
+  else {
+    try {
+      const stats = statSync(requested);
+      if (!stats.isFile()) reason = "not a regular file";
+      else if ((stats.mode & 0o111) === 0) reason = "not executable";
+    } catch {
+      reason = "not readable";
+    }
+  }
+  if (reason === undefined) return requested;
+  if (!nativeBinaryWarnings.has(requested)) {
+    nativeBinaryWarnings.add(requested);
+    process.stderr.write(`butler desktop: ignoring BUTLER_NATIVE=${requested} (${reason}); falling back to butler-ax\n`);
+  }
+  return undefined;
+}
+
+/** The active pointer-keyboard binary: BUTLER_NATIVE when valid, otherwise butler-ax; logs the active choice once per binary. */
+function axBinary(): string | undefined {
+  const binary = nativeBinary() ?? butlerAxBinary();
+  const key = binary ?? "butler-ax (not built)";
+  if (!activeBinaryLogs.has(key)) {
+    activeBinaryLogs.add(key);
+    process.stderr.write(`butler desktop: active binary: ${key}\n`);
+  }
+  return binary;
+}
+
 async function runButlerAx(args: string[], context: DesktopExecContext, timeoutMs = 10_000): Promise<string> {
-  const binary = butlerAxBinary();
+  const binary = axBinary();
   if (!binary) throw new Error("butler-ax binary is not built");
   const drag = args[0] === "drag";
   if (drag) context.signal?.throwIfAborted();
@@ -95,7 +133,7 @@ function parseMouseAction(output: string): MouseActionData {
 }
 
 async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
-  const output = butlerAxBinary()
+  const output = axBinary()
     ? await runButlerAx([command, String(x), String(y), String(durationMs)], context)
     : await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
   return parseMouseAction(output);
@@ -669,7 +707,7 @@ export class MacDesktopDriver implements DesktopDriver {
   private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
 
   constructor(
-    private readonly ax: MacAxRunner = { available: () => Boolean(butlerAxBinary()), run: runButlerAx },
+    private readonly ax: MacAxRunner = { available: () => Boolean(axBinary()), run: runButlerAx },
     private readonly open: MacOpenRunner = runMacOpen,
   ) {}
 
@@ -712,7 +750,7 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async typeText(text: string, context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
-    if (butlerAxBinary()) {
+    if (axBinary()) {
       await runButlerAx(["type", text], context, 15_000);
       return;
     }
@@ -731,7 +769,7 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
-    if (butlerAxBinary()) {
+    if (axBinary()) {
       await runButlerAx(["key", key, modifiers.join(",")], context, 5_000);
     } else {
       const modClause = modifiers.length > 0 ? ` using {${modifiers.map((m) => `${m} down`).join(", ")}}` : "";
@@ -750,7 +788,7 @@ export class MacDesktopDriver implements DesktopDriver {
   }
 
   async mousePosition(context: DesktopExecContext): Promise<MousePoint> {
-    const output = butlerAxBinary()
+    const output = axBinary()
       ? await runButlerAx(["position"], context, 5_000)
       : await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
     return parseMousePoint(JSON.parse(output), "position");
