@@ -44,6 +44,22 @@ if [[ ! -r "$NODE_LICENSE" ]]; then
   exit 1
 fi
 
+SKIP_BLOOD="${BUTLER_SKIP_BLOOD:-0}"
+BLOOD=""
+if [[ "$SKIP_BLOOD" == "1" ]]; then
+  echo "WARNING: BUTLER_SKIP_BLOOD=1 — packaging a Swift-only release without the Blood native layer; the native speed win is lost." >&2
+else
+  BLOOD="$(command -v blood || true)"
+  if [[ -z "$BLOOD" && -x "$HOME/.blood/bin/blood" ]]; then
+    BLOOD="$HOME/.blood/bin/blood"
+  fi
+  if [[ -z "$BLOOD" ]]; then
+    echo "Packaging requires the Blood toolchain: put 'blood' on PATH or install it at ~/.blood/bin/blood." >&2
+    echo "A release without the Blood layer would silently lose the native speed win. Set BUTLER_SKIP_BLOOD=1 only for a deliberate Swift-only release." >&2
+    exit 1
+  fi
+fi
+
 npm --prefix "$REPO" run build
 swiftc -O "$REPO/macos/ButlerAX/butler-ax.swift" -o "$REPO/macos/ButlerAX/butler-ax"
 
@@ -62,6 +78,16 @@ cp "$NODE" "$RUNTIME/bin/node"
 cp "$NODE_LICENSE" "$RUNTIME/bin/LICENSE.node"
 cp "$REPO/macos/ButlerAX/butler-ax" "$RUNTIME/macos/ButlerAX/butler-ax"
 chmod +x "$RUNTIME/bin/node" "$RUNTIME/macos/ButlerAX/butler-ax"
+
+# Blood native layer: build both packages and bundle them next to butler-ax.
+if [[ "$SKIP_BLOOD" != "1" ]]; then
+  mkdir -p "$RUNTIME/blood"
+  for pkg in butler-native butler-capture; do
+    (cd "$REPO/blood/$pkg" && "$BLOOD" build -o "$STAGE/$pkg")
+    cp "$STAGE/$pkg" "$RUNTIME/blood/$pkg"
+    chmod +x "$RUNTIME/blood/$pkg"
+  done
+fi
 
 # V23: sign with the hardened runtime and a trusted timestamp. Node needs its JIT
 # entitlements under the hardened runtime; the HUD needs microphone and Apple Events.
@@ -93,6 +119,11 @@ cat > "$STAGE/app.entitlements.plist" <<'PLIST'
 PLIST
 codesign --force --sign "$IDENTITY" --options runtime --timestamp --entitlements "$STAGE/node.entitlements.plist" "$RUNTIME/bin/node"
 codesign --force --sign "$IDENTITY" --options runtime --timestamp "$RUNTIME/macos/ButlerAX/butler-ax"
+if [[ "$SKIP_BLOOD" != "1" ]]; then
+  for pkg in butler-native butler-capture; do
+    codesign --force --sign "$IDENTITY" --options runtime --timestamp "$RUNTIME/blood/$pkg"
+  done
+fi
 codesign --force --deep --sign "$IDENTITY" --options runtime --timestamp --entitlements "$STAGE/app.entitlements.plist" "$APP"
 
 if [[ "$SKIP_NOTARIZATION" != "1" ]]; then
@@ -103,7 +134,8 @@ if [[ "$SKIP_NOTARIZATION" != "1" ]]; then
 fi
 
 ln -s /Applications "$STAGE/image/Applications"
-DMG="$RELEASE/Butler-0.1.7-macos.dmg"
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+DMG="$RELEASE/Butler-${APP_VERSION}-macos.dmg"
 hdiutil create -volname Butler -srcfolder "$STAGE/image" -ov -format UDZO "$DMG"
 
 if [[ "$SKIP_NOTARIZATION" != "1" ]]; then
