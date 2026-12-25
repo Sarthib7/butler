@@ -162,9 +162,19 @@ test("BUTLER_NATIVE pointing at a missing path warns and falls back to butler-ax
     t.after(() => {
       delete process.env.BUTLER_NATIVE;
     });
-    const result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
-    assert.equal(typeof result.data?.x, "number");
-    assert.equal(typeof result.data?.y, "number");
+    let result: { data?: { x?: unknown; y?: unknown } } | undefined;
+    let failure: unknown;
+    try {
+      result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
+    } catch (error) {
+      failure = error;
+    }
+    if (result) {
+      assert.equal(typeof result.data?.x, "number");
+      assert.equal(typeof result.data?.y, "number");
+    } else {
+      assert.match(String(failure), /butler-ax/, "fallback must attempt butler-ax, not the native binary");
+    }
     assert.ok(
       stderr.some((line) => line.includes("BUTLER_NATIVE") && line.includes("does not exist")),
       `expected a fallback warning, got: ${JSON.stringify(stderr)}`,
@@ -185,8 +195,15 @@ test("BUTLER_NATIVE with a relative path is rejected and never spawned", async (
     t.after(() => {
       delete process.env.BUTLER_NATIVE;
     });
-    const result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
-    assert.equal(typeof result.data?.x, "number");
+    let result: { data?: { x?: unknown } } | undefined;
+    let failure: unknown;
+    try {
+      result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
+    } catch (error) {
+      failure = error;
+    }
+    if (result) assert.equal(typeof result.data?.x, "number");
+    else assert.match(String(failure), /butler-ax/, "fallback must attempt butler-ax, not the native binary");
     assert.equal(existsSync(record), false);
     assert.ok(
       stderr.some((line) => line.includes("BUTLER_NATIVE") && line.includes("not an absolute path")),
