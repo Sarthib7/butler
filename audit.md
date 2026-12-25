@@ -276,7 +276,7 @@ Generated MCP schemas set `additionalProperties: false` only when the untrusted 
 
 ### V20: Keychain API key and bearer token placed in daemon environment
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/DaemonManager.swift:173-186`; `src/tools/process.ts:157-179`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -286,9 +286,11 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 **Remediation:** Pass the key over a credential-checked local IPC channel or stdin fd, hold it only in memory for provider requests, and rotate keys if daemon memory is dumped.
 
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** `DaemonManager.swift` no longer puts `BUTLER_TOKEN` or the provider API key in the daemon spawn environment; after `daemon.run()` it writes one JSON line `{token, apiKeyEnv, apiKey}` to the daemon's stdin pipe and closes it. `src/cli.ts` (`serve --app-managed`) reads that line (10s timeout, strict shape validation, unknown keys rejected), passes the token straight to `startButlerServer(config, {token})`, and keeps the key only as a runtime `process.env` entry that providers read per request — it never appears in the initial environment block (invisible to `ps eww`/spawn-time inspection). Stdin was chosen because it is the approved redesign and needs no changes to `server.ts`/providers (other lanes' files); the env *name* `BUTLER_PROVIDER_API_KEY_ENV` stays because it is not secret. **Verified:** red — base daemon ignored stdin and answered 401 to the stdin token; green — fixed daemon answers 200 and a fake provider receives `Bearer sk-stdin-secret` with no secrets in the spawn env. See `test/cli.test.ts` ("app-managed daemon takes token and API key from stdin, not the environment" + `parseAppManagedSecrets` unit tests); full suite 142 pass / 0 fail.
+
 ### V21: HUD interpolates server IDs into URLs with bearer token
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/ButlerClient.swift:111-122`, `:154`, `:164`, `:177`
 **Category:** OWASP A10 Mishandling of Exceptional Conditions / STRIDE Information Disclosure
 
@@ -298,9 +300,11 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 **Remediation:** Validate `id` and `digest` against strict charsets (`^[0-9a-f-]+$`), percent-encode path components, and reject any resolved URL whose origin differs from `endpoint.url`.
 
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** New `ButlerClient.requestURL(endpoint:path:)` requires the path to start with `/`, contain no backslash, and resolve to the same scheme/host/port as the endpoint — absolute or scheme-relative server-supplied strings can no longer move the bearer token to another origin. New `ButlerClient.safeIdentifier` restricts server-supplied task ids and digests to `[0-9a-fA-F-]{1,128}` before interpolation, enforced in `getTask`/`stopTask`/`decideApproval`; `revokeGrant` keeps its percent-encoding and is covered by the origin check. The origin check is the real boundary (it holds even for encoded ids); the charset check blocks traversal at the source. **Verified:** red — the new checks fail to compile against base sources (`type 'ButlerClient' has no member 'requestURL'`); green — `test/provider-settings.swift` compiles and runs, rejecting `https://attacker.example/collect`, `//attacker.example/…`, a port swap, backslash paths, and non-hex ids.
+
 ### V22: Legacy plaintext OpenAI key file not removed after Keychain import
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `macos/ButlerHUD/Sources/ButlerHUD/AppSettings.swift:264-296`
 **Category:** OWASP A04 Cryptographic Failures / STRIDE Information Disclosure
 
@@ -310,9 +314,11 @@ The HUD reads the provider key from Keychain, then sets `safe[provider.apiKeyEnv
 
 **Remediation:** After successful import, truncate or delete the legacy file (or tighten it to `0600`) and tell the user the plaintext copy existed. Confirm CLI workflows no longer need it before deletion.
 
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** After a successful Keychain import, `AppSettings.tightenLegacyKeyFile` chmods `~/.config/butler/env` to `0600` and the HUD log tells the user a plaintext copy still exists and to consider deleting it. Tightening was chosen over deletion because the remediation explicitly allows `0600`, no Butler code reads the file, and a user's shell may still source it — deleting user data is the less reversible option. **Verified:** red/green in `test/provider-settings.swift` (temp file `0644` → `0600`, missing file returns `false`), compiled and run locally.
+
 ### V23: Release script silently falls back to ad-hoc signing
 
-**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** open
+**Severity:** MEDIUM | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `macos/ButlerHUD/package-release.sh:7-12`, `:48-50`, `:59`; `macos/ButlerHUD/build-app.sh:59-60`
 **Category:** OWASP A08 Software or Data Integrity Failures / STRIDE Tampering
 
@@ -322,9 +328,11 @@ When no Developer ID Application identity is found and `CODESIGN_IDENTITY` is un
 
 **Remediation:** Abort release when no Developer ID identity exists, sign with `--options runtime`, notarize and staple, and assert the signing identifier in the release check.
 
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** `package-release.sh` now aborts with exit 1 when no signing identity is found or when it resolves to ad-hoc (`-`), including an explicit `CODESIGN_IDENTITY=-`; signs everything with `--options runtime --timestamp`; adds entitlements (node: allow-jit / allow-unsigned-executable-memory / disable-library-validation; app: audio-input / apple-events) required under the hardened runtime; notarizes with `xcrun notarytool submit --wait` and staples the app and the DMG (skippable only via a loud `BUTLER_SKIP_NOTARIZATION=1` warning); and the release check now rejects `Signature=adhoc` and requires the `Authority=` lines to match the chosen identity. `build-app.sh` prints an explicit warning when a development build is ad-hoc signed. Abort-over-warn was the user-approved decision. **Verified:** red — base script prints `Signing with identity: -` and proceeds; green — fixed script prints `Refusing to package Butler with an ad-hoc signature.` and exits 1 (also for explicit `CODESIGN_IDENTITY=-`), both run with a stubbed `security`. The notarize/staple and authority-assert paths need a real Developer ID and were not executed here [INFERRED].
+
 ### V24: `.gitignore` gaps allow secrets and build artifacts to be committed
 
-**Severity:** LOW | **Confidence:** 9/10 | **Status:** open
+**Severity:** LOW | **Confidence:** 9/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `.gitignore:1-9`
 **Category:** OWASP A02 Security Misconfiguration
 
@@ -334,9 +342,11 @@ When no Developer ID Application identity is found and `CODESIGN_IDENTITY` is un
 
 **Remediation:** Add `macos/ButlerVM/.build/`, `.env`, `.env.*`, `*.p12`, `*.mobileprovision`, and `*.dmg`, plus a pre-commit secret scan.
 
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** `.gitignore` gains `macos/ButlerVM/.build/`, `.env`, `.env.*`, `*.p12`, `*.mobileprovision`, `*.dmg`; confirmed no tracked file matches the new patterns. The pre-commit secret scan part moved into CI (V25 TruffleHog job) to avoid adding a local hook dependency to every clone. **Verified:** red/green with `git check-ignore` — all six patterns unmatched under the base `.gitignore`, matched under the new one.
+
 ### V25: No CI workflows gate tests, audit, or signing
 
-**Severity:** LOW | **Confidence:** 10/10 | **Status:** open
+**Severity:** LOW | **Confidence:** 10/10 | **Status:** fixed (lane 4, uncommitted; PR pending against feat/landing-page)
 **Location:** `.github/workflows` (absent) `[VERIFIED]`
 **Category:** OWASP A03 Software Supply Chain Failures
 
@@ -345,6 +355,8 @@ The repository has no `.github` directory or workflow files. Nothing automatical
 **Exploit `[INFERRED]`:** A commit introduces secrets, vulnerable dependencies, or weakened signing logic with no automated gate before a local release DMG is built.
 
 **Remediation:** Add a workflow running `npm test`, `npm audit`, a secret scan, and release signing verification on PRs and tags.
+
+**Fix (lane 4, branch `fix/audit-lane4-hud`, base `7daa7c7`; PR pending):** New `.github/workflows/ci.yml` on PRs, pushes to `main`/`feat/landing-page`, and `v*` tags: (1) `test` — npm ci, `npm run typecheck`, `npm test`, `npm audit` and `npm audit --omit=dev` on macos-14/Node 24; (2) `swift-checks` — compiles and runs the three Swift check suites (`provider-settings`, `hud-voice-approval`, `cursor-overlay`) against the HUD sources; (3) `secrets` — TruffleHog scan of full history; (4) `release-signing` — `bash -n` syntax gate plus the V23 abort gate (stubbed `security` must make `package-release.sh` refuse ad-hoc signing). **Verified:** YAML parses; all four jobs mirror commands run locally in this lane (typecheck, npm test, swiftc suites, abort gate). The Actions execution itself was not observed [INFERRED].
 
 ## Verified safe `[VERIFIED]`
 

@@ -7,3 +7,9 @@ dist-release/
 .DS_Store
 macos/ButlerHUD/.build/
 macos/ButlerAX/butler-ax
+macos/ButlerVM/.build/
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.dmg

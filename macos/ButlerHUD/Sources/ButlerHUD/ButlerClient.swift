@@ -108,10 +108,32 @@ final class ButlerClient: Sendable {
     self.endpoint = endpoint
   }
 
+  // V21: server-supplied ids and digests must be plain hex identifiers before they
+  // are interpolated into a request path.
+  static let identifierCharacters = CharacterSet(charactersIn: "0123456789abcdefABCDEF-")
+
+  static func safeIdentifier(_ value: String) -> String? {
+    guard !value.isEmpty, value.count <= 128,
+          value.unicodeScalars.allSatisfy({ identifierCharacters.contains($0) }) else { return nil }
+    return value
+  }
+
+  // V21: resolve a request path against the endpoint and refuse any URL that leaves
+  // the endpoint origin, so a server-supplied string can never redirect the bearer token.
+  static func requestURL(endpoint: ButlerEndpoint, path: String) -> URL? {
+    guard path.hasPrefix("/"), !path.contains("\\"),
+          let resolved = URL(string: path, relativeTo: endpoint.url)?.absoluteURL,
+          resolved.scheme == endpoint.url.scheme,
+          resolved.host == endpoint.url.host,
+          resolved.port == endpoint.url.port,
+          resolved.user == nil, resolved.password == nil else { return nil }
+    return resolved
+  }
+
   private func request(path: String, method: String = "GET", body: [String: Any]? = nil,
                        timeout: TimeInterval = 10, requireStatus: Int? = nil) async throws -> Data {
     let endpoint = endpoint()
-    guard let url = URL(string: path, relativeTo: endpoint.url) else {
+    guard let url = Self.requestURL(endpoint: endpoint, path: path) else {
       throw ButlerClientError.invalidURL
     }
     var req = URLRequest(url: url)
@@ -151,6 +173,7 @@ final class ButlerClient: Sendable {
   }
 
   func getTask(id: String) async throws -> ButlerTask {
+    guard let id = Self.safeIdentifier(id) else { throw ButlerClientError.invalidURL }
     let data = try await request(path: "/v1/tasks/\(id)")
     return try JSONDecoder().decode(TaskEnvelope.self, from: data).task
   }
@@ -161,7 +184,8 @@ final class ButlerClient: Sendable {
   }
 
   func stopTask(id: String) async -> Bool {
-    (try? await request(path: "/v1/tasks/\(id)/stop", method: "POST")) != nil
+    guard let id = Self.safeIdentifier(id) else { return false }
+    return (try? await request(path: "/v1/tasks/\(id)/stop", method: "POST")) != nil
   }
 
   func listApprovals() async throws -> [ButlerApproval] {
@@ -170,6 +194,7 @@ final class ButlerClient: Sendable {
   }
 
   func decideApproval(digest: String, approve: Bool, confirmation: String? = nil) async throws {
+    guard let digest = Self.safeIdentifier(digest) else { throw ButlerClientError.invalidURL }
     var payload: [String: Any] = ["approve": approve]
     if let confirmation, !confirmation.isEmpty {
       payload["confirmation"] = confirmation

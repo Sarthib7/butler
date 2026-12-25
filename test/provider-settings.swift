@@ -104,6 +104,34 @@ struct ProviderSettingsChecks {
                 "https://example.com/v1#key", "https://example.com/v1/sk-fixture"] {
       precondition(CustomEndpoint(url) == nil, "Unexpected endpoint acceptance: \(url)")
     }
+    // V21: request paths must stay on the endpoint origin and server ids must be hex-only.
+    let local = ButlerEndpoint(url: URL(string: "http://127.0.0.1:4777")!, token: "fixture-token")
+    precondition(ButlerClient.requestURL(endpoint: local, path: "/health")?.absoluteString == "http://127.0.0.1:4777/health")
+    precondition(ButlerClient.requestURL(endpoint: local, path: "/v1/tasks/0f8fad5b-d9cb-469f-a165-70867728950e") != nil)
+    let hostilePaths = ["https://attacker.example/collect", "//attacker.example/collect",
+                        "http://127.0.0.1:4778/v1/tasks", "http://localhost@attacker.example/x",
+                        "health", "file:///etc/passwd", "/v1/tasks/" + String(repeating: "\\", count: 2)]
+    for hostile in hostilePaths {
+      precondition(ButlerClient.requestURL(endpoint: local, path: hostile) == nil, "Unexpected request URL acceptance: \(hostile)")
+    }
+    precondition(ButlerClient.safeIdentifier("0123456789abcdefABCDEF-") != nil)
+    precondition(ButlerClient.safeIdentifier("0f8fad5b-d9cb-469f-a165-70867728950e") != nil)
+    for badID in ["", "https://attacker.example/collect", "../../etc/passwd", "a b", "%2F", "id?x=1",
+                  String(repeating: "a", count: 129)] {
+      precondition(ButlerClient.safeIdentifier(badID) == nil, "Unexpected identifier acceptance: \(badID)")
+    }
+
+    // V22: the legacy plaintext key file is tightened after a Keychain import.
+    let legacy = FileManager.default.temporaryDirectory.appendingPathComponent("butler-legacy-env-\(UUID())")
+    FileManager.default.createFile(atPath: legacy.path, contents: Data("OPENAI_API_KEY=sk-fixture\n".utf8),
+                                   attributes: [.posixPermissions: 0o644])
+    defer { try? FileManager.default.removeItem(at: legacy) }
+    precondition(AppSettings.tightenLegacyKeyFile(at: legacy))
+    let legacyAttributes = (try? FileManager.default.attributesOfItem(atPath: legacy.path)) ?? [:]
+    precondition((legacyAttributes[.posixPermissions] as? NSNumber)?.uint16Value == 0o600,
+                 "Unexpected legacy key file mode: \(String(describing: legacyAttributes[.posixPermissions]))")
+    precondition(!AppSettings.tightenLegacyKeyFile(at: legacy.appendingPathComponent("missing")))
+
     print("Provider settings: presets, URL normalization, origin scope, discovery parsing, reply toggle, and key requirements passed")
   }
 }
