@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer, request, type Server } from "node:http";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -549,13 +550,13 @@ const LIVE_BLOB = Buffer.from("watched-screen-bytes".repeat(40)).toString("base6
 
 function fakeStreamHelper(root: string, pidFile: string): string {
   const file = path.join(root, "fake-butler-ax.js");
+  const frames = [0, 1, 2].map((index) => { const data = `${LIVE_BLOB}${index}`; return { hash: createHash("sha256").update(Buffer.from(data, "base64")).digest("hex"), data }; });
   writeFileSync(file, [
     `#!${process.execPath}`,
     "const fs = require(\"node:fs\");",
     `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-    "for (let index = 0; index < 3; index += 1) {",
-    "  process.stdout.write(JSON.stringify({ t: Date.now(), hash: String(index + 1).repeat(64), mediaType: \"image/jpeg\", data: " + JSON.stringify(LIVE_BLOB) + " + index }) + \"\\n\");",
-    "}",
+    "const frames = " + JSON.stringify(frames) + ";",
+    "for (const frame of frames) process.stdout.write(JSON.stringify({ t: Date.now(), hash: frame.hash, mediaType: \"image/jpeg\", data: frame.data }) + \"\\n\");",
     "setInterval(() => {}, 1_000);",
     "process.on(\"SIGTERM\", () => process.exit(0));",
   ].join("\n"));
@@ -610,7 +611,7 @@ test("POST /v1/tasks validates live and gates the stream behind one digest-bound
       });
       assert.ok(approval);
       assert.equal(approval.tier, "T2");
-      assert.equal(approval.readback, "Watch screen at 2 fps for this task (memory only, stop anytime)");
+      assert.equal(approval.readback, "Watch screen at 2 fps for this task; frames go to the model provider each step, never to disk (stop anytime)");
       const decided = await fetch(`${base}/v1/approvals/${approval.digest}`, {
         method: "POST",
         headers,
