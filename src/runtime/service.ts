@@ -272,8 +272,11 @@ export class ButlerService {
         // proposal path as every other action. A decline, a timeout, or a helper that cannot
         // start leaves the task running with no stream instead of failing it.
         const gate = await actionRunner.executeToolCall("screen.stream", { fps: liveStream.fps });
-        if (gate.status === "executed" && stream.error === null) actionRunner.record({ type: "stream_start", fps: liveStream.fps });
-        else {
+        if (gate.status === "executed" && stream.error === null) {
+          // The stream actually started: from here on, on-screen content is untrusted input.
+          actionRunner.screenUntrusted = true;
+          actionRunner.record({ type: "stream_start", fps: liveStream.fps });
+        } else {
           await stream.stop();
           delete running.stream;
           stream = undefined;
