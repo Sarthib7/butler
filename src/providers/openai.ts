@@ -69,6 +69,7 @@ export class OpenAiCompatibleProvider implements ChatProvider {
                   function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
                 })),
                 tool_choice: "auto",
+                parallel_tool_calls: true,
               }
             : {}),
           ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
