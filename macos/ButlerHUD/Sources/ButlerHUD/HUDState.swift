@@ -22,6 +22,7 @@ final class HUDState {
   var pendingApproval: ButlerApproval?
   var approvalNotice: String = ""
   private var decisionInFlight = false
+  private var turnGeneration: UInt64 = 0
   var t3Confirmation: String = ""
   var daemonConnected: Bool = false
 
@@ -137,14 +138,27 @@ final class HUDState {
   func submitPrompt(_ prompt: String) {
     let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
+    // Barge-in: a new utterance while a task executes interrupts it through the
+    // same stop path as Esc (kernel stop event -> provider/shell/browser) before
+    // the new prompt runs. A decision in flight owns the task until it resolves.
+    var interrupted: ButlerTask?
+    if phase == .working, !decisionInFlight, let task = activeTask, !task.isTerminal {
+      interrupted = task
+    }
+    turnGeneration &+= 1
+    let generation = turnGeneration
     resumeListeningTask?.cancel()
     _ = voice.stop()
     speaker.stop()
     transcript = trimmed
-    currentActionLabel = "Thinking…"
+    currentActionLabel = interrupted == nil ? "Thinking…" : "Interrupting…"
     setPhase(.working)
     onCursorBadgeChanged?(CursorBadgeModel.working(readback: "", hasActions: false))
     onEdgeGlowChanged?(.working)
+    if interrupted != nil {
+      pollTask?.cancel()
+      activeTask = nil
+    }
 
     let promptWithContext = buildContextualPrompt(current: trimmed)
     history.append((role: "User", text: trimmed))
@@ -153,6 +167,11 @@ final class HUDState {
     }
 
     Task {
+      if let interrupted {
+        _ = await client.stopTask(id: interrupted.id)
+        // Esc or a newer utterance during the stop round-trip wins.
+        guard self.turnGeneration == generation else { return }
+      }
       do {
         let task = try await client.startTask(prompt: promptWithContext)
         daemonConnected = true
@@ -165,6 +184,33 @@ final class HUDState {
         showError(Self.errorLine(for: error))
       }
     }
+    // Keep the mic hot while the task executes so the user can barge in; it is
+    // closed again before Butler speaks its own reply (speakWithMicClosed).
+    if inConversation { beginBargeInListening() }
+  }
+
+  /// Barge-in listening: the mic stays hot while a task executes so a spoken
+  /// interrupt can stop it and continue the conversation. Callbacks are scoped
+  /// to .working; speakWithMicClosed closes the mic before Butler's own TTS,
+  /// so Butler's voice can never trigger this.
+  private func beginBargeInListening() {
+    guard inConversation, phase == .working else { return }
+    voice.start(
+      onUpdate: { [weak self] text, level in
+        guard let self, self.inConversation, self.phase == .working else { return }
+        self.audioLevel = level
+        if !text.isEmpty { self.transcript = text }
+      },
+      onUtteranceComplete: { [weak self] spoken in
+        guard let self, self.inConversation, self.phase == .working else { return }
+        self.submitPrompt(spoken)
+      },
+      onError: { message in
+        // A failed interrupt mic must not kill the running task; the next
+        // listening turn surfaces persistent mic errors.
+        hudLog("barge-in mic unavailable: \(message)")
+      }
+    )
   }
 
   private func buildContextualPrompt(current: String) -> String {
@@ -214,6 +260,7 @@ final class HUDState {
 
   func dismiss() {
     inConversation = false
+    turnGeneration &+= 1
     resumeListeningTask?.cancel()
     pollTask?.cancel()
     speaker.stop()
@@ -240,6 +287,7 @@ final class HUDState {
           async let fetchedApprovals = client.listApprovals()
           let task = try await fetchedTask
           let approvals = (try? await fetchedApprovals) ?? []
+          if Task.isCancelled { break }
           consecutiveErrors = 0
           activeTask = task
 
@@ -292,6 +340,7 @@ final class HUDState {
             }
           }
         } catch {
+          if Task.isCancelled { break }
           consecutiveErrors += 1
           if consecutiveErrors >= 3 {
             onCursorBadgeChanged?(.hidden)
@@ -392,6 +441,7 @@ final class HUDState {
     inConversation = false
     resumeListeningTask?.cancel()
     pollTask?.cancel()
+    _ = voice.stop()
     onCursorBadgeChanged?(.hidden)
     let line = ButlerErrorText.bounded(AppLogger.scrubSecrets(message))
     setPhase(.error(line))
