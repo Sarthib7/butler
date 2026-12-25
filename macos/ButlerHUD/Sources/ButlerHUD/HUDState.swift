@@ -20,6 +20,8 @@ final class HUDState {
   var currentActionLabel: String = ""
   var activeTask: ButlerTask?
   var pendingApproval: ButlerApproval?
+  var approvalNotice: String = ""
+  private var decisionInFlight = false
   var t3Confirmation: String = ""
   var daemonConnected: Bool = false
   private(set) var locked: Bool = false
@@ -127,7 +129,7 @@ final class HUDState {
           self.permissionsChecked = true
         case .failure(let err):
           self.inConversation = false
-          self.showError(err.localizedDescription)
+          self.showError(Self.errorLine(for: err))
           return
         }
       }
@@ -186,8 +188,10 @@ final class HUDState {
         activeTask = task
         startPolling(taskId: task.id)
       } catch {
-        daemonConnected = await client.health()
-        showError(error.localizedDescription)
+        if let clientError = error as? ButlerClientError, clientError.isTransportFailure {
+          daemonConnected = false
+        }
+        showError(Self.errorLine(for: error))
       }
     }
   }
@@ -208,18 +212,31 @@ final class HUDState {
     _ = voice.stop()
     speaker.stop()
     let confirmation = approval.tier == "T3" ? t3Confirmation.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-    Task {
+    approvalNotice = ""
+    // Immediate feedback: reflect the decision in the pill before the network round trip.
+    decisionInFlight = true
+    if activeTask != nil {
+      currentActionLabel = approve ? "Approved — continuing…" : "Declined — stopping…"
+      setPhase(.working)
+      onCursorBadgeChanged?(CursorBadgeModel.working(readback: currentActionLabel, hasActions: true))
+      onEdgeGlowChanged?(.working)
+    }
+    Task { [weak self] in
+      guard let self else { return }
+      defer { self.decisionInFlight = false }
       do {
-        try await client.decideApproval(digest: approval.digest, approve: approve, confirmation: confirmation)
-        t3Confirmation = ""
-        pendingApproval = nil
-        if activeTask != nil {
-          setPhase(.working)
-          onCursorBadgeChanged?(CursorBadgeModel.working(readback: currentActionLabel, hasActions: true))
-          onEdgeGlowChanged?(.working)
-        }
+        try await self.client.decideApproval(digest: approval.digest, approve: approve, confirmation: confirmation)
+        self.t3Confirmation = ""
+        self.pendingApproval = nil
+        if self.activeTask == nil { self.dismiss() }
       } catch {
-        showError(error.localizedDescription)
+        guard self.phase != .idle else { return }
+        // Restore the approval so the user can retry; surface the cause inline.
+        self.pendingApproval = approval
+        self.approvalNotice = Self.errorLine(for: error)
+        self.setPhase(.approval)
+        self.onCursorBadgeChanged?(CursorBadgeModel.approval(tier: approval.tier))
+        self.onEdgeGlowChanged?(.approval)
       }
     }
   }
@@ -229,6 +246,7 @@ final class HUDState {
     resumeListeningTask?.cancel()
     pollTask?.cancel()
     pendingApproval = nil
+    approvalNotice = ""
     activeTask = nil
     currentActionLabel = ""
     setPhase(.idle)
@@ -252,11 +270,13 @@ final class HUDState {
           consecutiveErrors = 0
           activeTask = task
 
-          if let approval = approvals.first(where: { $0.taskId == taskId || $0.taskId == nil }) {
+          let shownApproval = decisionInFlight ? nil : approvals.first(where: { $0.taskId == taskId || $0.taskId == nil })
+          if let approval = shownApproval {
             let isNewApproval = pendingApproval != approval
             if isNewApproval {
               pendingApproval = approval
               t3Confirmation = ""
+              approvalNotice = ""
             }
             currentActionLabel = approval.readback
             if phase != .approval {
@@ -302,7 +322,7 @@ final class HUDState {
           consecutiveErrors += 1
           if consecutiveErrors >= 3 {
             onCursorBadgeChanged?(.hidden)
-            showError(error.localizedDescription)
+            showError(Self.errorLine(for: error))
             break
           }
           try? await Task.sleep(for: .seconds(1))
@@ -399,8 +419,14 @@ final class HUDState {
   func showError(_ message: String) {
     locked = false
     onCursorBadgeChanged?(.hidden)
-    setPhase(.error(message))
-    speakReply(message)
+    let line = ButlerErrorText.bounded(AppLogger.scrubSecrets(message))
+    setPhase(.error(line))
+    speakReply(line)
+  }
+
+  static func errorLine(for error: Error) -> String {
+    if let clientError = error as? ButlerClientError { return clientError.userLine }
+    return ButlerErrorText.bounded(AppLogger.scrubSecrets(error.localizedDescription))
   }
 
   private func speakReply(_ message: String) {
