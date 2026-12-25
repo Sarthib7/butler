@@ -11,6 +11,8 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || '' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -27,6 +29,8 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || '' }}
       - name: Typecheck and run HUD Swift check suites
         run: |
           set -euo pipefail
@@ -43,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || '' }}
+        with:
           fetch-depth: 0
       - name: TruffleHog secret scan
         uses: trufflesecurity/trufflehog@main
@@ -53,6 +59,8 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || '' }}
       - name: Shell syntax check
         run: |
           bash -n macos/ButlerHUD/package-release.sh
