@@ -43,31 +43,28 @@ struct CursorOverlayChecks {
     press.reset()
     precondition(press.update(isPressed: false) == nil)
 
-    var hideCalls = 0
-    var showCalls = 0
+    final class FakeDisplay {
+      var count = 0, hides = 0, shows = 0
+      func hide() -> Bool { hides += 1; count += 1; return true }
+      func show() -> Bool { shows += 1; if count > 0 { count -= 1 }; return true }
+    }
+    let display = FakeDisplay()
     var visibility = CursorVisibilityTracker()
-    precondition(visibility.requestShow { showCalls += 1; return true } == false)
-    precondition(showCalls == 0)
-    precondition(visibility.requestHide { hideCalls += 1; return true } == true)
-    precondition(visibility.holdsHide)
-    precondition(visibility.requestHide { hideCalls += 1; return true } == false)
-    precondition(hideCalls == 1)
-    precondition(visibility.requestShow { showCalls += 1; return true } == true)
-    precondition(!visibility.holdsHide)
-    precondition(visibility.requestShow { showCalls += 1; return true } == false)
-    precondition(showCalls == 1)
-    precondition(visibility.requestHide { hideCalls += 1; return true } == true)
-    precondition(hideCalls == 2)
-
+    visibility.assertHide(show: display.show, hide: display.hide)
+    precondition(visibility.holdsHide && display.count == 1 && display.hides == 1)
+    visibility.assertHide(show: display.show, hide: display.hide)
+    precondition(display.count == 1, "Re-assert must not stack hides")
+    display.count = 0  // AppKit showed the cursor behind our back
+    visibility.assertHide(show: display.show, hide: display.hide)
+    precondition(visibility.holdsHide && display.count == 1, "Assert must re-hide after interference")
+    visibility.restore(show: display.show)
+    precondition(!visibility.holdsHide && display.count == 0)
+    let shows = display.shows
+    visibility.restore(show: display.show)
+    precondition(display.shows == shows, "Restore without a hold must be a no-op")
     var failedHide = CursorVisibilityTracker()
-    precondition(failedHide.requestHide { false } == false)
+    failedHide.assertHide(show: { true }, hide: { false })
     precondition(!failedHide.holdsHide)
-    var failedShow = CursorVisibilityTracker()
-    precondition(failedShow.requestHide { true } == true)
-    precondition(failedShow.requestShow { false } == false)
-    precondition(failedShow.holdsHide)
-    precondition(failedShow.requestShow { true } == true)
-    precondition(!failedShow.holdsHide)
 
     let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let chip = CGSize(width: 80, height: 20)

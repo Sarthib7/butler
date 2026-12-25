@@ -76,21 +76,26 @@ struct CursorPressTracker: Equatable {
   }
 }
 
+/// Ledger for the global CG cursor hide count. WindowServer clamps the count
+/// at zero and both calls always report success, so success alone cannot tell
+/// us whether our hide survived AppKit showing the cursor behind our back.
+/// We hold at most one hide, re-assert it with a show-then-hide pair (never
+/// stacks, re-hides after interference), and drain on restore.
 struct CursorVisibilityTracker: Equatable {
   private(set) var holdsHide = false
+  private static let drainLimit = 8
 
-  mutating func requestHide(_ operation: () -> Bool) -> Bool {
-    guard !holdsHide else { return false }
-    guard operation() else { return false }
-    holdsHide = true
-    return true
+  mutating func assertHide(show: () -> Bool, hide: () -> Bool) {
+    _ = show()
+    holdsHide = hide()
   }
 
-  mutating func requestShow(_ operation: () -> Bool) -> Bool {
-    guard holdsHide else { return false }
-    guard operation() else { return false }
+  mutating func restore(show: () -> Bool) {
+    guard holdsHide else { return }
+    for _ in 0..<Self.drainLimit {
+      if !show() { break }
+    }
     holdsHide = false
-    return true
   }
 }
 
@@ -237,13 +242,13 @@ final class CursorPointerView: NSView {
     return CGSize(width: width, height: CursorOverlayLayout.chipHeight)
   }
 
-  private static func arrowPath() -> CGPath {
+  static func arrowPath() -> CGPath {
     let path = CGMutablePath()
-    // Top-left tip in screen space is (0, maxY) in layer coordinates.
+    // Modern dart arrowhead. The tip is the top-left corner (0, maxY) in layer coordinates — the exact click point.
     path.move(to: CGPoint(x: 0, y: 28))
-    path.addLine(to: CGPoint(x: 20, y: 14))
+    path.addLine(to: CGPoint(x: 20, y: 12))
     path.addLine(to: CGPoint(x: 11, y: 13))
-    path.addLine(to: CGPoint(x: 6, y: 4))
+    path.addLine(to: CGPoint(x: 8, y: 0))
     path.closeSubpath()
     return path
   }
@@ -269,17 +274,17 @@ final class CursorPointerView: NSView {
     cursorShadow.lineWidth = 3.8
     // A folded edge and two short signal marks, clear of the click target.
     let fold = CGMutablePath()
-    fold.move(to: CGPoint(x: 4, y: 22))
-    fold.addLine(to: CGPoint(x: 11, y: 13))
-    fold.addLine(to: CGPoint(x: 6, y: 4))
+    fold.move(to: CGPoint(x: 1.5, y: 24))
+    fold.addLine(to: CGPoint(x: 7, y: 4))
+    fold.addLine(to: CGPoint(x: 10.5, y: 12))
     fold.closeSubpath()
     facet.path = fold
     facet.fillColor = NSColor(white: 0, alpha: 0.5).cgColor
     let signal = CGMutablePath()
-    signal.move(to: CGPoint(x: 13, y: 10))
-    signal.addLine(to: CGPoint(x: 17, y: 5))
-    signal.move(to: CGPoint(x: 17, y: 11))
-    signal.addLine(to: CGPoint(x: 19, y: 8.5))
+    signal.move(to: CGPoint(x: 14, y: 8))
+    signal.addLine(to: CGPoint(x: 18, y: 4))
+    signal.move(to: CGPoint(x: 15, y: 10))
+    signal.addLine(to: CGPoint(x: 19, y: 7))
     ticks.path = signal
     ticks.fillColor = nil
     ticks.lineWidth = 1.8
@@ -418,6 +423,14 @@ final class CursorBadgeController {
   private var pressTracker = CursorPressTracker()
   private var visibilityTracker = CursorVisibilityTracker()
   private var screenObserver: AnyCancellable?
+  private var userSuspended = false
+  private var globalMoveMonitor: Any?
+  private var localMoveMonitor: Any?
+  private var activeObserver: AnyCancellable?
+  private var resignObserver: AnyCancellable?
+
+  private static let userMoveEvents: NSEvent.EventTypeMask =
+    [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
 
   init() {
     let initialSize = NSSize(width: 48, height: 48)
@@ -444,6 +457,27 @@ final class CursorBadgeController {
       .sink { [weak self] _ in
         self?.handleScreenChange()
       }
+    // NSEvent monitors only see hardware moves: Butler's synthetic CGEventPost
+    // travel never reaches them, so any event here is the user taking over.
+    globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.userMoveEvents) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.userTookOver()
+      }
+    }
+    localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.userMoveEvents) { [weak self] event in
+      self?.userTookOver()
+      return event
+    }
+    activeObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.appDidBecomeActive()
+      }
+    resignObserver = NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        self?.userTookOver()
+      }
     pumpContext.controller = self
     // Prewarm: draw the first frame at alpha 0 so the first visible frame never stutters.
     let warmLayout = solveLayout(pointer: NSEvent.mouseLocation, chipSize: chipSize)
@@ -460,8 +494,7 @@ final class CursorBadgeController {
     let normalized = state.visible && !state.label.isEmpty ? state : .hidden
     if normalized == currentState {
       if normalized.visible {
-        updatePosition()
-        refreshPump()
+        if userSuspended { present() } else { updatePosition(); refreshPump() }
       }
       return
     }
@@ -476,11 +509,12 @@ final class CursorBadgeController {
     currentLayout = layout
     pointer.apply(state: normalized, layout: layout)
     panel.setFrame(layout.panelFrame, display: true)
-    let needsOrderFront = !wasVisible || !isPumping
+    let needsOrderFront = !wasVisible || !isPumping || userSuspended
+    userSuspended = false
     refreshPump()
     if needsOrderFront {
       panel.orderFrontRegardless()
-      hideSystemCursor()
+      assertSystemHide()
     }
   }
 
@@ -489,14 +523,48 @@ final class CursorBadgeController {
     stopCoarseTimer()
     screenObserver?.cancel()
     screenObserver = nil
+    activeObserver?.cancel()
+    activeObserver = nil
+    resignObserver?.cancel()
+    resignObserver = nil
+    stopMoveMonitors()
+    userSuspended = false
     panel.orderOut(nil)
     currentState = .hidden
     currentLayout = nil
     pressTracker.reset()
-    showSystemCursor(retries: 2)
+    restoreSystemCursor()
   }
 
   private func hide() {
+    stopDisplayLink()
+    stopCoarseTimer()
+    movementEnd = 0
+    userSuspended = false
+    pressTracker.reset()
+    pointer.setPressed(false)
+    panel.orderOut(nil)
+    currentLayout = nil
+    restoreSystemCursor()
+  }
+
+  /// Re-own the pointer after the user took over, with the same badge state.
+  private func present() {
+    userSuspended = false
+    let layout = solveLayout(pointer: NSEvent.mouseLocation, chipSize: chipSize)
+    currentLayout = layout
+    pointer.apply(state: currentState, layout: layout)
+    panel.setFrame(layout.panelFrame, display: true)
+    refreshPump()
+    panel.orderFrontRegardless()
+    assertSystemHide()
+  }
+
+  /// The user moved their own mouse (or the app deactivated): yield the
+  /// pointer immediately instead of fighting them for it.
+  private func userTookOver() {
+    guard currentState.visible, !userSuspended else { return }
+    userSuspended = true
     stopDisplayLink()
     stopCoarseTimer()
     movementEnd = 0
@@ -504,21 +572,30 @@ final class CursorBadgeController {
     pointer.setPressed(false)
     panel.orderOut(nil)
     currentLayout = nil
-    showSystemCursor(retries: 1)
+    restoreSystemCursor()
   }
 
-  private func hideSystemCursor() {
-    _ = visibilityTracker.requestHide {
-      CGDisplayHideCursor(CGMainDisplayID()) == .success
-    }
+  private func appDidBecomeActive() {
+    guard currentState.visible, !userSuspended else { return }
+    assertSystemHide()
   }
 
-  private func showSystemCursor(retries: Int) {
-    guard visibilityTracker.holdsHide else { return }
-    if visibilityTracker.requestShow({ CGDisplayShowCursor(CGMainDisplayID()) == .success }) { return }
-    if retries > 0 {
-      showSystemCursor(retries: retries - 1)
+  private func stopMoveMonitors() {
+    for monitor in [globalMoveMonitor, localMoveMonitor].compactMap({ $0 }) {
+      NSEvent.removeMonitor(monitor)
     }
+    globalMoveMonitor = nil
+    localMoveMonitor = nil
+  }
+
+  private func assertSystemHide() {
+    visibilityTracker.assertHide(
+      show: { CGDisplayShowCursor(CGMainDisplayID()) == .success },
+      hide: { CGDisplayHideCursor(CGMainDisplayID()) == .success })
+  }
+
+  private func restoreSystemCursor() {
+    visibilityTracker.restore { CGDisplayShowCursor(CGMainDisplayID()) == .success }
   }
 
   private var isPumping: Bool { displayLink != nil || coarseTimer != nil }
@@ -611,6 +688,8 @@ final class CursorBadgeController {
       refreshPump()
       return
     }
+    // AppKit can show the cursor behind our back; re-assert every tick.
+    assertSystemHide()
     tick()
     refreshPump()
   }
@@ -623,6 +702,10 @@ final class CursorBadgeController {
       Unmanaged<CursorPumpContext>.fromOpaque(context).release()
     }
     coarseTimer?.invalidate()
+    visibilityTracker.restore { CGDisplayShowCursor(CGMainDisplayID()) == .success }
+    for monitor in [globalMoveMonitor, localMoveMonitor].compactMap({ $0 }) {
+      NSEvent.removeMonitor(monitor)
+    }
   }
 
   private func handleScreenChange() {
