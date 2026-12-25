@@ -103,6 +103,22 @@ final class DaemonManager {
     return fallback
   }
 
+  /// Bundled Blood helpers are preferred when present and executable; a non-empty
+  /// operator value in the app's inherited environment always wins. A var left unset
+  /// makes the daemon fall back to the Swift butler-ax helper.
+  nonisolated static func bloodHelperEnvironment(runtime: URL, inherited: [String: String]) -> [String: String] {
+    var env: [String: String] = [:]
+    for (key, name) in [("BUTLER_NATIVE", "butler-native"), ("BUTLER_STREAM_BIN", "butler-capture")] {
+      if let override = inherited[key], !override.isEmpty {
+        env[key] = override
+      } else {
+        let bundled = runtime.appendingPathComponent("blood/\(name)").path
+        if FileManager.default.isExecutableFile(atPath: bundled) { env[key] = bundled }
+      }
+    }
+    return env
+  }
+
   func startIfNeeded(settings: AppSettings, allowBundled: Bool = true) async -> Bool {
     if case .running = status { return true }
     guard status != .starting else { return false }
@@ -181,6 +197,10 @@ final class DaemonManager {
     safe["BUTLER_PROVIDER_BASE_URL"] = baseURL
     safe["BUTLER_MODEL"] = model
     safe["BUTLER_PROVIDER_API_KEY_ENV"] = provider.apiKeyEnv
+    // Prefer the bundled Blood helpers; unset vars fall back to butler-ax in the daemon.
+    for (key, value) in Self.bloodHelperEnvironment(runtime: runtime, inherited: environment) {
+      safe[key] = value
+    }
     daemon.environment = safe
     // V20: the bearer token and the provider API key travel over stdin as one JSON
     // line, never in the daemon environment, so they cannot be read from the process
