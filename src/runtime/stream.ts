@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -27,7 +28,7 @@ import type { ToolDefinition } from "../tools/types.js";
  *   storage: nothing is ever written to disk; frames live only in the reader's 3-frame ring.
  */
 
-/** One captured screen frame. `data` is base64 image bytes and stays in memory for this process only. */
+/** One captured screen frame. `data` is base64 image bytes, held in memory here and sent to the model provider each step; never written to disk. */
 export interface StreamFrame {
   t: number;
   hash: string;
@@ -57,6 +58,9 @@ const RING_SIZE = 3;
 const DEFAULT_KILL_DELAY_MS = 2_000;
 const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const HASH_LENGTH = 64;
+/** One NDJSON line may not exceed this before parsing; a complete line can otherwise dwarf MAX_PENDING_BYTES. */
+const MAX_LINE_BYTES = 8 * 1024 * 1024;
+const FRAME_MEDIA_TYPES = new Set(["image/jpeg", "image/png"]);
 /** A sha256 hex digest is 64 characters, so any longer base64-looking run is payload, not identity. */
 const IMAGE_BYTES = /(?:[A-Za-z0-9+/]{96,}={0,2})|;base64,/;
 
@@ -84,11 +88,31 @@ export function frameRefEvent(frame: StreamFrame): Event {
   return event;
 }
 
-/** Mirrors the butler-ax resolution in tools/desktop.ts, with BUTLER_STREAM_BIN as the test/operator override. */
+const streamBinaryWarnings = new Set<string>();
+
+/** Mirrors the butler-ax resolution in tools/desktop.ts: BUTLER_STREAM_BIN only when it is an absolute existing executable file; invalid values fail closed to the default helper with a one-time stderr warning. */
 export function streamBinary(): string {
-  const override = typeof process.env.BUTLER_STREAM_BIN === "string" ? process.env.BUTLER_STREAM_BIN.trim() : "";
-  if (override) return override;
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
+  const fallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
+  const requested = typeof process.env.BUTLER_STREAM_BIN === "string" ? process.env.BUTLER_STREAM_BIN.trim() : "";
+  if (!requested) return fallback;
+  let reason: string | undefined;
+  if (!path.isAbsolute(requested)) reason = "not an absolute path";
+  else if (!existsSync(requested)) reason = "does not exist";
+  else {
+    try {
+      const stats = statSync(requested);
+      if (!stats.isFile()) reason = "not a regular file";
+      else if ((stats.mode & 0o111) === 0) reason = "not executable";
+    } catch {
+      reason = "not readable";
+    }
+  }
+  if (reason === undefined) return requested;
+  if (!streamBinaryWarnings.has(requested)) {
+    streamBinaryWarnings.add(requested);
+    process.stderr.write(`butler stream: ignoring BUTLER_STREAM_BIN=${requested} (${reason}); falling back to butler-ax\n`);
+  }
+  return fallback;
 }
 
 function validFrameKey(value: unknown, key: string): number {
@@ -143,7 +167,7 @@ export class ScreenStream implements LiveFrameSource {
     return this.failure ? [] : [...this.ring];
   }
 
-  async start(): Promise<void> {
+  async start(fps?: number): Promise<void> {
     if (this.child || this.failure) return;
     const binary = streamBinary();
     if (!existsSync(binary)) {
@@ -153,7 +177,7 @@ export class ScreenStream implements LiveFrameSource {
     const { promise, resolve } = Promise.withResolvers<void>();
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
-      child = spawn(binary, ["stream", String(this.settings.fps), String(this.settings.maxWidth), String(this.settings.quality)], {
+      child = spawn(binary, ["stream", String(fps ?? this.settings.fps), String(this.settings.maxWidth), String(this.settings.quality)], {
         cwd: this.cwd,
         env: sanitizedEnv(),
         stdio: ["ignore", "pipe", "pipe"],
@@ -240,6 +264,7 @@ export class ScreenStream implements LiveFrameSource {
   }
 
   private accept(line: string): void {
+    if (line.length > MAX_LINE_BYTES) { this.fail("screen stream helper wrote an oversized frame"); return; }
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
@@ -255,7 +280,9 @@ export class ScreenStream implements LiveFrameSource {
     const { t, hash, mediaType, data } = record;
     if (typeof t !== "number" || !Number.isFinite(t)) return;
     if (typeof hash !== "string" || hash.length !== HASH_LENGTH || !/^[0-9a-f]+$/.test(hash)) return;
-    if (typeof mediaType !== "string" || typeof data !== "string" || data.length === 0) return;
+    if (typeof mediaType !== "string" || !FRAME_MEDIA_TYPES.has(mediaType)) return;
+    if (typeof data !== "string" || data.length === 0) return;
+    if (createHash("sha256").update(Buffer.from(data, "base64")).digest("hex") !== hash) return;
     this.ring.push({ t, hash, mediaType, data, seq: this.parsed });
     this.parsed += 1;
     if (this.ring.length > RING_SIZE) this.ring.shift();
@@ -274,22 +301,22 @@ export function screenStreamTool(stream: ScreenStream, settings: LiveStreamSetti
     typeof args.fps === "number" && Number.isInteger(args.fps) && args.fps >= 1 && args.fps <= 4 ? args.fps : settings.fps;
   return {
     name: "screen.stream",
-    description: "Watch the user's screen for the current task. Frames stay in memory.",
+    description: "Watch the user's screen for the current task. Frames go to the model provider each step and are never written to disk.",
     tier: "T2",
     schema: {
       type: "object",
       additionalProperties: false,
       properties: { fps: { type: "number", minimum: 1, maximum: 4 } },
     },
-    readback: (args) => `Watch screen at ${fallbackFps(args)} fps for this task (memory only, stop anytime)`,
+    readback: (args) => `Watch screen at ${fallbackFps(args)} fps for this task; frames go to the model provider each step, never to disk (stop anytime)`,
     validate: (args) => {
       if (args.fps !== undefined) validFrameKey(args.fps, "fps");
     },
     execute: async (args) => {
       const fps = validFrameKey(args.fps ?? settings.fps, "fps");
-      await stream.start();
+      await stream.start(fps);
       if (stream.error) throw new Error(stream.error);
-      return { content: `Watching screen at ${fps} fps; frames stay in memory and stop with the task.`, untrusted: true };
+      return { content: `Watching screen at ${fps} fps; frames go to the model provider each step, never to disk, and stop with the task.`, untrusted: true };
     },
   };
 }
