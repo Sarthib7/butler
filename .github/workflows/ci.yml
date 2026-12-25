@@ -40,6 +40,11 @@ jobs:
             swiftc -O $SRC "$suite" -o "${TMPDIR:-/tmp}/$(basename "$suite" .swift)-checks"
             "${TMPDIR:-/tmp}/$(basename "$suite" .swift)-checks"
           done
+      - name: butler-ax motion checks
+        run: |
+          set -euo pipefail
+          swiftc -O -parse-as-library test/butler-ax-motion.swift -o "${TMPDIR:-/tmp}/butler-ax-motion-checks"
+          "${TMPDIR:-/tmp}/butler-ax-motion-checks"
 
   secrets:
     runs-on: ubuntu-latest
