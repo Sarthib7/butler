@@ -12,6 +12,9 @@ enum HUDIslandLayout {
   static let notchGap: CGFloat = 6
   static let menuBarGap: CGFloat = 16
 
+  /// One fixed footprint for every non-approval state: text length never sizes the pill.
+  static let restingHeight: CGFloat = 44
+
   static func isNotched(safeAreaTop: CGFloat, hasAuxiliaryAreas: Bool) -> Bool {
     safeAreaTop > 0 || hasAuxiliaryAreas
   }
@@ -19,6 +22,10 @@ enum HUDIslandLayout {
   static func clampedHeight(_ fittingHeight: CGFloat, approval: Bool = false) -> CGFloat {
     let cap = approval ? approvalMaxHeight : maxHeight
     return min(cap, max(minHeight, fittingHeight))
+  }
+
+  static func panelHeight(fittingHeight: CGFloat, phase: HUDPhase) -> CGFloat {
+    phase == .approval ? clampedHeight(fittingHeight, approval: true) : restingHeight
   }
 
   static func frame(
@@ -49,6 +56,63 @@ enum HUDTranscriptTail {
   }
 }
 
+/// Spring vocabulary for pill state changes (Hex morphs in 0.30 s; reduce motion fades in 0.16 s).
+enum HUDPillMotion {
+  static let springResponse: Double = 0.30
+  static let springDamping: Double = 0.80
+  static let reduceMotionDuration: Double = 0.16
+
+  static func phaseTransition(reduceMotion: Bool) -> Animation {
+    reduceMotion
+      ? .easeOut(duration: reduceMotionDuration)
+      : .spring(response: springResponse, dampingFraction: springDamping)
+  }
+
+  static var panelMorphDuration: Double { springResponse }
+  /// Slight overshoot reads as a spring without a physics solver.
+  static var panelMorphCurve: CAMediaTimingFunction {
+    CAMediaTimingFunction(controlPoints: 0.22, 1.15, 0.36, 1)
+  }
+}
+
+/// Same gated-pump discipline as the cursor overlay: per-frame ticks only while the
+/// scope is shown and lively, a coarse 250 ms cadence when calm or reduce-motion,
+/// and nothing at all when hidden.
+enum DotScopePump {
+  static let frameInterval: TimeInterval = 1.0 / 30.0
+
+  static func mode(visible: Bool, calm: Bool, reduceMotion: Bool) -> CursorPumpMode {
+    CursorPumpGate.mode(visible: visible, animating: !calm, reduceMotion: reduceMotion)
+  }
+}
+
+/// Pure oscilloscope geometry: silence rests at the center row, loud samples swing
+/// the braided traces apart toward the edges.
+enum DotScopeTrace {
+  static func traceRows(sample: Float, rows: Int) -> (upper: Double, lower: Double) {
+    let clamped = Double(max(0, min(1, sample)))
+    let center = Double(rows - 1) / 2
+    return (center - clamped * center, center + clamped * center)
+  }
+
+  static func intensity(row: Int, sample: Float, rows: Int) -> Double {
+    let (upper, lower) = traceRows(sample: sample, rows: rows)
+    let distance = min(abs(Double(row) - upper), abs(Double(row) - lower))
+    return max(0, 1 - distance)
+  }
+
+  /// Sample pushed on every tick: voice levels pass straight through; near-silence
+  /// gets a small breath so the trace stays alive without a microphone signal.
+  static func nextSample(level: Float, time: TimeInterval, calm: Bool, reduceMotion: Bool = false) -> Float {
+    let clamped = max(0, min(1, level))
+    guard !reduceMotion, clamped < 0.15 else { return clamped }
+    let amplitude: Float = calm ? 0.02 : 0.05
+    let rate: Double = calm ? 1.6 : 3.2
+    let breath = amplitude * Float(0.5 + 0.5 * sin(time * rate))
+    return max(0, min(1, clamped + breath))
+  }
+}
+
 final class DotScopeHistory {
   let capacity: Int
   private var values: [Float]
@@ -73,8 +137,9 @@ final class DotScopeHistory {
 }
 
 struct DotScopeView: View {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let level: Float
+  var calm: Bool = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var history = DotScopeHistory(capacity: Self.columns)
 
   static let columns = 20
@@ -85,19 +150,36 @@ struct DotScopeView: View {
   }
 
   var body: some View {
+    Group {
+      if DotScopePump.mode(visible: true, calm: calm, reduceMotion: reduceMotion) == .frames {
+        TimelineView(.animation(minimumInterval: DotScopePump.frameInterval, paused: false)) { timeline in
+          scopeCanvas(timeline)
+        }
+      } else {
+        TimelineView(.periodic(from: .now, by: CursorPumpGate.coarseInterval)) { timeline in
+          scopeCanvas(timeline)
+        }
+      }
+    }
+    .frame(width: Self.scopeSize.width, height: Self.scopeSize.height)
+    .onAppear {
+      // Prewarm the whole trace so the first visible frame is already a waveform.
+      for _ in 0..<Self.columns { history.push(level) }
+    }
+    .accessibilityHidden(true)
+  }
+
+  private func scopeCanvas(_ timeline: TimelineViewDefaultContext) -> some View {
     Canvas { context, _ in
-      let centerRow = Double(Self.rows - 1) / 2
+      let time = timeline.date.timeIntervalSinceReferenceDate
+      history.push(DotScopeTrace.nextSample(level: level, time: time, calm: calm, reduceMotion: reduceMotion))
       for column in 0..<Self.columns {
-        let sample = reduceMotion
-          ? history.sample(back: 0)
-          : history.sample(back: Self.columns - 1 - column)
-        let spread = Double(sample) * centerRow
+        let sample = history.sample(back: Self.columns - 1 - column)
+        let headBoost = column == Self.columns - 1 ? 1.0 : 0.82
         for row in 0..<Self.rows {
-          let distance = abs(Double(row) - centerRow)
-          let lit = distance <= spread + 0.001
-          let intensity = lit ? 1 - distance / (spread + 1) : 0
-          let opacity = lit ? 0.35 + 0.65 * intensity : 0.10
-          let radius = 0.7 + 0.4 * intensity
+          let intensity = DotScopeTrace.intensity(row: row, sample: sample, rows: Self.rows)
+          let opacity = 0.10 + 0.90 * intensity * headBoost
+          let radius = 0.6 + 0.55 * intensity
           let x = Self.spacing / 2 + CGFloat(column) * Self.spacing
           let y = Self.spacing / 2 + CGFloat(row) * Self.spacing
           let dot = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
@@ -105,10 +187,6 @@ struct DotScopeView: View {
         }
       }
     }
-    .frame(width: Self.scopeSize.width, height: Self.scopeSize.height)
-    .onChange(of: level) { _, newLevel in history.push(newLevel) }
-    .onAppear { history.push(level) }
-    .accessibilityHidden(true)
   }
 }
 
@@ -134,31 +212,9 @@ private struct TranscriptTailView: View {
   }
 }
 
-private struct OrbitalSpinner: View {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var angle = 0.0
-
-  var body: some View {
-    Circle()
-      .strokeBorder(Color.cyan.opacity(0.2), lineWidth: 1)
-      .overlay {
-        Circle()
-          .trim(from: 0, to: 0.33)
-          .stroke(Color.cyan, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-          .shadow(color: .cyan.opacity(0.7), radius: 2)
-          .rotationEffect(.degrees(angle))
-      }
-      .frame(width: 12, height: 12)
-      .accessibilityHidden(true)
-      .onAppear {
-        guard !reduceMotion else { return }
-        withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { angle = 360 }
-      }
-  }
-}
-
 struct HUDPillView: View {
   @Bindable var state: HUDState
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var takeOverButton: some View {
     Button {
@@ -190,10 +246,8 @@ struct HUDPillView: View {
         let listening = state.phase == .listening
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 8) {
-            if listening {
-              DotScopeView(level: state.audioLevel)
-            } else {
-              OrbitalSpinner()
+            DotScopeView(level: state.audioLevel, calm: !listening)
+            if !listening {
               Text(state.currentActionLabel)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
@@ -307,7 +361,8 @@ struct HUDPillView: View {
           Text(message)
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.95))
-            .lineLimit(2)
+            .lineLimit(1)
+            .truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(message)
           Button {
@@ -330,7 +385,7 @@ struct HUDPillView: View {
           Text(message)
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
-            .lineLimit(2)
+            .lineLimit(1)
             .truncationMode(.tail)
             .help(message)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -348,6 +403,7 @@ struct HUDPillView: View {
     }
     .padding(.horizontal, HUDIslandLayout.horizontalPadding)
     .padding(.vertical, state.phase == .approval ? 14 : 4)
+    .frame(width: HUDIslandLayout.panelWidth, height: state.phase == .approval ? nil : HUDIslandLayout.restingHeight)
     .background {
       glassShape
         .fill(
@@ -373,7 +429,7 @@ struct HUDPillView: View {
         .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
     }
     .environment(\.colorScheme, .dark)
-    .frame(width: HUDIslandLayout.panelWidth)
+    .animation(HUDPillMotion.phaseTransition(reduceMotion: reduceMotion), value: state.phase)
   }
 }
 
@@ -403,7 +459,7 @@ final class HUDPanelController {
 
   func setVisible(_ visible: Bool) {
     if visible {
-      let height = HUDIslandLayout.clampedHeight(hostingView.fittingSize.height, approval: state.phase == .approval)
+      let height = HUDIslandLayout.panelHeight(fittingHeight: hostingView.fittingSize.height, phase: state.phase)
       reposition(size: NSSize(width: HUDIslandLayout.panelWidth, height: height))
       if !panel.isVisible { panel.orderFrontRegardless() }
     } else if panel.isVisible {
@@ -422,7 +478,20 @@ final class HUDPanelController {
       hasAuxiliaryAreas: screen?.auxiliaryTopLeftArea != nil || screen?.auxiliaryTopRightArea != nil,
       panelHeight: size.height
     )
-    if panel.frame != frame { panel.setFrame(frame, display: true) }
+    if panel.frame != frame {
+      if panel.isVisible {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = reduceMotion ? HUDPillMotion.reduceMotionDuration : HUDPillMotion.panelMorphDuration
+          context.timingFunction = reduceMotion
+            ? CAMediaTimingFunction(name: .easeOut)
+            : HUDPillMotion.panelMorphCurve
+          panel.animator().setFrame(frame, display: true)
+        }
+      } else {
+        panel.setFrame(frame, display: true)
+      }
+    }
   }
 }
 
