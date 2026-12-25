@@ -120,7 +120,8 @@ struct CursorOverlayLayout: Equatable {
   let chipFrame: CGRect
   let placement: CursorChipPlacement
 
-  static let arrowSize = CGSize(width: 20, height: 28)
+  static let cursorScale: CGFloat = 0.6
+  static let arrowSize = CGSize(width: 20 * cursorScale, height: 28 * cursorScale)
   static let chipHeight: CGFloat = 20
   static let chipGap: CGFloat = 7
   static let panelPadding: CGFloat = 3
@@ -260,7 +261,8 @@ final class CursorPointerView: NSView {
     path.addLine(to: CGPoint(x: 11, y: 13))
     path.addLine(to: CGPoint(x: 8, y: 0))
     path.closeSubpath()
-    return path
+    var transform = CGAffineTransform(scaleX: CursorOverlayLayout.cursorScale, y: CursorOverlayLayout.cursorScale)
+    return path.copy(using: &transform) ?? path
   }
 
   private func setupLayers() {
@@ -281,26 +283,30 @@ final class CursorPointerView: NSView {
     }
     cursorShadow.fillColor = nil
     cursorShadow.strokeColor = NSColor(white: 0, alpha: 0.55).cgColor
-    cursorShadow.lineWidth = 3.8
+    cursorShadow.lineWidth = 3.8 * CursorOverlayLayout.cursorScale
     // A folded edge and two short signal marks, clear of the click target.
     let fold = CGMutablePath()
     fold.move(to: CGPoint(x: 1.5, y: 24))
     fold.addLine(to: CGPoint(x: 7, y: 4))
     fold.addLine(to: CGPoint(x: 10.5, y: 12))
     fold.closeSubpath()
-    facet.path = fold
+    var foldTransform = CGAffineTransform(scaleX: CursorOverlayLayout.cursorScale, y: CursorOverlayLayout.cursorScale)
+    let scaledFold = fold.copy(using: &foldTransform) ?? fold
+    facet.path = scaledFold
     facet.fillColor = NSColor(white: 0, alpha: 0.5).cgColor
     let signal = CGMutablePath()
     signal.move(to: CGPoint(x: 14, y: 8))
     signal.addLine(to: CGPoint(x: 18, y: 4))
     signal.move(to: CGPoint(x: 15, y: 10))
     signal.addLine(to: CGPoint(x: 19, y: 7))
-    ticks.path = signal
+    var signalTransform = CGAffineTransform(scaleX: CursorOverlayLayout.cursorScale, y: CursorOverlayLayout.cursorScale)
+    let scaledSignal = signal.copy(using: &signalTransform) ?? signal
+    ticks.path = scaledSignal
     ticks.fillColor = nil
-    ticks.lineWidth = 1.8
+    ticks.lineWidth = 1.8 * CursorOverlayLayout.cursorScale
     outline.fillColor = nil
     outline.strokeColor = NSColor(white: 1, alpha: 0.96).cgColor
-    outline.lineWidth = 1.4
+    outline.lineWidth = 1.4 * CursorOverlayLayout.cursorScale
 
     chip.cornerRadius = 5
     chip.backgroundColor = NSColor(srgbRed: 0.06, green: 0.07, blue: 0.09, alpha: 0.94).cgColor
