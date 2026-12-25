@@ -38,6 +38,7 @@ Butler is a local coordination layer for computer-use agents. A loopback HTTP se
 - `BUTLER_NATIVE` (absolute, existing, regular, executable) selects it at all six desktop spawn gates; invalid values fail closed to `butler-ax` with a one-time stderr warning (`src/tools/desktop.ts`).
 - Toolchain pinned to 0.0.23; CI gate `.github/workflows/blood.yml` runs check/lint/test on ubuntu and a dispatch-only macOS build + motion parity (`test/butler-native-motion.swift`).
 - Speed budgets (ADR-0005): action dispatch p50 4.1 ms via the native binary vs 84.4 ms JXA fallback; ring update ≤5 ms; kill ≤2.2 s.
+- Windows is on hold (BL-15): `windows/` helpers stay C#/PowerShell and the daemon must not assume a Blood-only native path on Windows — Blood Windows support is still experimental (`docs/research/blood.md`).
 
 ## Trust boundaries
 
