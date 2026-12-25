@@ -1,0 +1,203 @@
+/// Pure tests for `main.blood`: `butler-ax`'s argument guards, the stdin JSON line, the answer
+/// shapes, and the key table. Nothing here provides `Cg`, so no event can reach the WindowServer.
+namespace butler_native
+
+/// The message a `drag` point list is refused with, or `porting` when it reads.
+priv fn refused_drag(raw: str) -> str {
+    try {
+        parse_drag_points(raw)?
+        "porting"
+    } catch {
+        Refused { message } => message,
+    }
+}
+
+/// The message a `scroll` argument list is refused with, or `porting` when it reads.
+priv fn refused_scroll(args: [str]) -> str {
+    try {
+        parse_scroll_args(args)?
+        "porting"
+    } catch {
+        Refused { message } => message,
+    }
+}
+
+/// The message a `key` argument list is refused with, or `porting` when it reads.
+priv fn refused_key(args: [str]) -> str {
+    try {
+        parse_key_args(args)?
+        "porting"
+    } catch {
+        Refused { message } => message,
+    }
+}
+
+/// A JSON line turned into argv, joined for one-line assertions; `bad` when it is refused.
+priv fn argv_text(line: str, cmd: str) -> str {
+    let cursor = std.json.Cursor.new(line)
+    try {
+        std.text.join(command_to_argv(cmd.clone(), mut cursor)?, "|")
+    } catch {
+        Refused { .. } => "bad",
+    }
+}
+
+/// A point list of `count` pairs, for the 2-to-64 guard.
+priv fn drag_fixture(count: u64) -> str fails { std.Malformed } {
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..count {
+        raw.push_str("1,1;")
+    }
+    let text = raw.to_str()?
+    text[0..text.len() - 1].clone()
+}
+
+test "move and click want two numbers and an integer duration" {
+    assert parse_pointer_args(["12.5", "-8.0", "250"]) == Option.Some(CgPoint { x: 12.5, y: -8.0 })
+    assert parse_pointer_args(["1e3", "2", "0"]) == Option.Some(CgPoint { x: 1000.0, y: 2.0 })
+    // `butler-ax` checks `args.count >= 4`, so extra arguments are ignored, not refused.
+    assert parse_pointer_args(["1", "2", "3", "4"]) == Option.Some(CgPoint { x: 1.0, y: 2.0 })
+    assert parse_pointer_args(["1", "2"]).is_none()
+    assert parse_pointer_args([]).is_none()
+    assert parse_pointer_args(["x", "2", "3"]).is_none()
+    assert parse_pointer_args(["1", "y", "3"]).is_none()
+    // The duration must read as an integer: `butler-ax` uses `Int(args[3])`.
+    assert parse_pointer_args(["1", "2", "250.5"]).is_none()
+    assert parse_pointer_args(["1", "2", ""]).is_none()
+    assert parse_pointer_args(["1", "2", "abc"]).is_none()
+}
+
+test "drag points keep butler-ax's two distinct messages" {
+    let pair = parse_drag_points("1,2;3.5,4")?
+    assert pair.len() == 2
+    assert pair[0] == CgPoint { x: 1.0, y: 2.0 }
+    assert pair[1] == CgPoint { x: 3.5, y: 4.0 }
+    assert refused_drag("1,2;3,4") == "porting"
+    assert refused_drag(drag_fixture(64)?) == "porting"
+    assert refused_drag(drag_fixture(1)?) == "drag requires 2 to 64 points"
+    assert refused_drag(drag_fixture(65)?) == "drag requires 2 to 64 points"
+    assert refused_drag("1,2;3") == "drag points require finite x,y coordinates"
+    assert refused_drag("1,2;x,4") == "drag points require finite x,y coordinates"
+}
+
+test "scroll wants two bounded deltas with one nonzero" {
+    assert parse_scroll_args(["0", "-3"])? == ScrollOut { ok: true, dx: 0, dy: -3 }
+    assert parse_scroll_args(["2000", "-2000"])? == ScrollOut { ok: true, dx: 2000, dy: -2000 }
+    assert refused_scroll(["-2000", "0"]) == "porting"
+    for bad in [["0", "0"], ["2001", "0"], ["0", "-2001"], ["1.5", "2"], ["x", "y"]] {
+        assert refused_scroll(bad) == USAGE_SCROLL
+    }
+    // The arity guards are `args.count == 3`, in either direction.
+    assert refused_scroll(["1"]) == USAGE_SCROLL
+    assert refused_scroll(["1", "2", "3"]) == USAGE_SCROLL
+}
+
+test "the key table matches butler-ax" {
+    assert key_code("a") == Option.Some(0)
+    assert key_code("c") == Option.Some(8)
+    assert key_code("0") == Option.Some(29)
+    assert key_code("enter") == Option.Some(36)
+    assert key_code("tab") == Option.Some(48)
+    assert key_code("space") == Option.Some(49)
+    assert key_code("delete") == Option.Some(51)
+    assert key_code("escape") == Option.Some(53)
+    assert key_code("left") == Option.Some(123)
+    assert key_code("right") == Option.Some(124)
+    assert key_code("up") == Option.Some(126)
+    assert key_code("cmd").is_none()
+    assert key_code("A").is_none()
+    assert KEY_NAMES.len() == KEY_CODES.len()
+}
+
+test "key arguments take a name and a modifier mask" {
+    assert parse_key_args(["enter"])? == KeyStroke { code: 36, flags: 0 }
+    assert parse_key_args(["a", "command"])? == KeyStroke { code: 0, flags: CG_FLAG_COMMAND }
+}
+
+test "key arguments lower the name and join the modifiers" {
+    assert parse_key_args(["a", ""])? == KeyStroke { code: 0, flags: 0 }
+    assert parse_key_args(["ENTER", "Command,Shift"])? == KeyStroke { code: 36, flags: CG_FLAG_COMMAND | CG_FLAG_SHIFT }
+    assert parse_key_args(["q", "ctrl,alt"])? == KeyStroke { code: 12, flags: CG_FLAG_CONTROL | CG_FLAG_ALTERNATE }
+    assert parse_key_args(["q", "cmd"])? == KeyStroke { code: 12, flags: CG_FLAG_COMMAND }
+}
+
+test "key arguments refuse what butler-ax refuses" {
+    assert refused_key([]) == USAGE_KEY
+    assert refused_key(["f13"]) == "unsupported key: f13"
+    assert refused_key(["a", "hyper"]) == "unsupported modifier: hyper"
+    assert refused_key(["return"]) == "unsupported key: return"
+}
+
+test "the modifier mask covers butler-ax's four names" {
+    assert parse_modifiers("shift")? == CG_FLAG_SHIFT
+    assert parse_modifiers("command,control,option,shift")?
+        == CG_FLAG_COMMAND | CG_FLAG_CONTROL | CG_FLAG_ALTERNATE | CG_FLAG_SHIFT
+}
+
+test "pointer answers serialize as butler-ax's MouseActionOut" {
+    let json = mouse_action("move", MoveTrace {
+        start: CgPoint { x: 100.0, y: 200.0 },
+        end: CgPoint { x: 100.0, y: 200.0 },
+    })
+    assert json == r#"{"start":{"x":100.0,"y":200.0},"end":{"x":100.0,"y":200.0},"method":"move"}"#
+    assert std.json.decode<MouseActionOut>(json)? == MouseActionOut {
+        start: PointOut { x: 100.0, y: 200.0 },
+        end: PointOut { x: 100.0, y: 200.0 },
+        method: "move",
+    }
+    assert mouse_action("click", MoveTrace { start: CgPoint { x: 1.5, y: 2.0 }, end: CgPoint { x: 1.5, y: 2.5 } })
+        == r#"{"start":{"x":1.5,"y":2.0},"end":{"x":1.5,"y":2.5},"method":"click"}"#
+    assert std.json.encode(point_out(CgPoint { x: -4.0, y: 6.25 })) == r#"{"x":-4.0,"y":6.25}"#
+}
+
+test "scroll and acknowledgement answers match butler-ax's shapes" {
+    assert std.json.encode(ScrollOut { ok: true, dx: 3, dy: -2000 }) == r#"{"ok":true,"dx":3,"dy":-2000}"#
+    assert std.json.encode(OkOut { ok: true }) == r#"{"ok":true}"#
+    assert std.json.decode<ScrollOut>(r#"{"ok":true,"dx":0,"dy":-3}"#)? == ScrollOut { ok: true, dx: 0, dy: -3 }
+}
+
+test "a JSON command line becomes butler-ax's argv" {
+    let move_line = argv_text(r#"{"cmd":"move","x":300.5,"y":200,"durationMs":250}"#, "move")
+    assert move_line == "move|300.5|200|250"
+    let cursor = std.json.Cursor.new(r#"{"cmd":"move","x":300.5,"y":200,"durationMs":250}"#)
+    let argv = command_to_argv("move", mut cursor)?
+    assert parse_pointer_args(argv.view_of()[1..argv.len()]) == Option.Some(CgPoint { x: 300.5, y: 200.0 })
+
+    // `durationMs` is optional here and still satisfies the argv guard.
+    assert argv_text(r#"{"cmd":"click","x":1,"y":2}"#, "click") == "click|1|2|250"
+    assert argv_text(r#"{"cmd":"position"}"#, "position") == "position"
+    assert argv_text(r#"{"cmd":"drag","points":"1,2;3,4"}"#, "drag") == "drag|1,2;3,4|400"
+    assert argv_text(r#"{"cmd":"scroll","dx":0,"dy":-3}"#, "scroll") == "scroll|0|-3"
+    assert argv_text(r#"{"cmd":"key","key":"a","modifiers":"command"}"#, "key") == "key|a|command"
+    assert argv_text(r#"{"cmd":"key","key":"enter"}"#, "key") == "key|enter|"
+    assert argv_text(r#"{"cmd":"type","text":"hello, world"}"#, "type") == "type|hello, world"
+    // An unknown name passes through so `dispatch` can raise butler-ax's own message.
+    assert argv_text(r#"{"cmd":"bogus"}"#, "bogus") == "bogus"
+    assert !unported_command("bogus")
+}
+
+test "a JSON line missing a field it needs is refused" {
+    assert argv_text(r#"{"cmd":"move","x":1}"#, "move") == "bad"
+    assert argv_text(r#"{"cmd":"move","x":"10","y":2,"durationMs":3}"#, "move") == "bad"
+    assert argv_text(r#"{"cmd":"type"}"#, "type") == "bad"
+    assert argv_text(r#"{"cmd":"scroll","dx":1}"#, "scroll") == "bad"
+    assert argv_text(r#"{"cmd":"drag","points":123}"#, "drag") == "bad"
+}
+
+test "only the Accessibility slice's commands are marked unported" {
+    for name in ["tree", "focused", "menus", "menu-press", "ensure-window", "press"] {
+        assert unported_command(name)
+    }
+    for name in ["position", "move", "click", "drag", "scroll", "key", "type", "bogus", "40"] {
+        assert !unported_command(name)
+    }
+}
+
+test "the stdin line is cut at its first newline" {
+    assert first_line(r#"{"cmd":"position"}
+rest"#) == r#"{"cmd":"position"}"#
+    assert first_line(r#"{"cmd":"position"}"#) == r#"{"cmd":"position"}"#
+    assert !has_newline(r#"{"cmd":"position"}"#)
+    assert has_newline("{}\n")
+    assert !has_newline("")
+}
