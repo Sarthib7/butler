@@ -1,0 +1,108 @@
+name: Blood
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_REPO: anomalyco/blood
+
+jobs:
+  blood:
+    # Skips on branches where the Blood package has not landed yet (e.g. main before
+    # the feat/blood-native integration merge).
+    if: hashFiles('blood/butler-native/package.blood') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Inline copy of the upstream setup-blood pattern
+      # (anomalyco/blood .github/actions/setup-blood + tools/install/install.sh):
+      # download the release archive, verify SHA256SUMS.txt fail-closed, extract, PATH.
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (linux-x86_64)
+        run: |
+          set -euo pipefail
+          version="$BLOOD_VERSION"
+          host=linux-x86_64
+          archive="blood-${version}-${host}.tar.gz"
+          base="https://github.com/${BLOOD_REPO}/releases/download/v${version}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$tmp/$archive" "$base/$archive"
+          curl -fsSL --retry 3 -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+          want="$(awk -v n="$archive" '$2 == n { print $1 }' "$tmp/SHA256SUMS.txt")"
+          if [ -z "$want" ]; then
+            echo "SHA256SUMS.txt has no entry for $archive" >&2
+            exit 1
+          fi
+          got="$(sha256sum "$tmp/$archive" | awk '{print $1}')"
+          if [ "$want" != "$got" ]; then
+            echo "checksum mismatch for $archive: want $want got $got" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          rm -rf "$tmp"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+      # main_tests.blood and motion_tests.blood are pure: neither provides `Cg`,
+      # so no test can reach CoreGraphics/WindowServer and all run on Linux.
+      - name: Blood check
+        run: blood check
+        working-directory: blood/butler-native
+      - name: Blood lint
+        run: blood lint
+        working-directory: blood/butler-native
+      - name: Blood test
+        run: blood test
+        working-directory: blood/butler-native
+
+  blood-macos:
+    # macOS runners are not available for this account on push; dispatch manually.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (macos-arm64)
+        run: |
+          set -euo pipefail
+          version="$BLOOD_VERSION"
+          host=macos-arm64
+          archive="blood-${version}-${host}.tar.gz"
+          base="https://github.com/${BLOOD_REPO}/releases/download/v${version}"
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$tmp/$archive" "$base/$archive"
+          curl -fsSL --retry 3 -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+          want="$(awk -v n="$archive" '$2 == n { print $1 }' "$tmp/SHA256SUMS.txt")"
+          if [ -z "$want" ]; then
+            echo "SHA256SUMS.txt has no entry for $archive" >&2
+            exit 1
+          fi
+          got="$(shasum -a 256 "$tmp/$archive" | awk '{print $1}')"
+          if [ "$want" != "$got" ]; then
+            echo "checksum mismatch for $archive: want $want got $got" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$tmp/$archive" -C "$HOME/.local/blood"
+          rm -rf "$tmp"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+      - name: Build all Blood packages
+        run: |
+          set -euo pipefail
+          for pkg in blood/*/; do
+            [ -f "$pkg/package.blood" ] || continue
+            echo "== building $pkg =="
+            (cd "$pkg" && blood build)
+          done
+      - name: butler-native motion parity checks
+        run: |
+          set -euo pipefail
+          if [ ! -f test/butler-native-motion.swift ]; then
+            echo "test/butler-native-motion.swift not present yet; skipping parity"
+            exit 0
+          fi
+          swiftc -O -parse-as-library test/butler-native-motion.swift -o "${TMPDIR:-/tmp}/butler-native-motion-checks"
+          "${TMPDIR:-/tmp}/butler-native-motion-checks"
