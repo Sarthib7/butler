@@ -183,6 +183,10 @@ export class ActionRunner {
       if (effect.tool === "browser.snapshot" && executed.ok && executed.result?.data?.snapshotId) {
         allEffects.push(...this.record({ type: "observe", snapshot: String(executed.result.data.snapshotId) }));
       }
+      if (effect.tool === "desktop.ui_tree" && executed.ok) {
+        const app = executed.result?.data?.app;
+        if (typeof app === "string" && app !== "") allEffects.push(...this.record({ type: "observe", snapshot: app }));
+      }
     };
 
     for (const effect of proposeEffects) {

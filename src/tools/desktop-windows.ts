@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Target } from "../core/kernel.js";
 import { fileURLToPath } from "node:url";
 import { parseMousePoint, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
 import { runProcess, sanitizedEnv } from "./process.js";
@@ -133,6 +134,14 @@ export class WindowsDesktopDriver implements DesktopDriver {
   async focusedElement(context: DesktopExecContext): Promise<FocusedElementResult> {
     const { app, role, label, value } = await this.read(["focused"], context);
     return { app: text(app, "app"), role: text(role, "role"), label: text(label, "label"), value: text(value, "value") };
+  }
+
+  /** Non-consuming snapshot read for tier escalation; pressElement still consumes the snapshot. */
+  lookup(ref: string, context: DesktopExecContext): Target | undefined {
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (!snapshot || snapshot.context !== context || !expected) return undefined;
+    return { snapshot: snapshot.app, ref, role: expected.role, label: expected.label };
   }
 
   async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {

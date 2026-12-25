@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
+import type { Target } from "../core/kernel.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
 import { parseMousePoint, selectDesktopDriver, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
@@ -597,8 +598,18 @@ export const desktopPressElementTool: ToolDefinition = {
     if (!/^@e[1-9][0-9]*$/.test(ref)) throw new TypeError("ref must match @e1, @e2, ...");
     mouseDuration(args);
   },
-  risk: () => ({ tier: "T2", reason: "pressing a UI element activates the target control" }),
-  readback: (args) => `Press element ${requireString(args, "ref")}`,
+  target: (args, context) => desktopDriver().lookup(requireString(args, "ref"), context),
+  risk(args, context) {
+    const target = desktopDriver().lookup(requireString(args, "ref"), context);
+    if (target && ["password", "passcode", "cvv", "cvc"].includes(target.role.toLowerCase())) {
+      return { tier: "T3", refusal: "credentials and card security codes are never automated" };
+    }
+    return { tier: "T2", reason: target ? `press ${target.label}` : "pressing a UI element activates the target control" };
+  },
+  readback(args, context) {
+    const target = desktopDriver().lookup(requireString(args, "ref"), context);
+    return target ? `Press "${target.label}" (${target.role})` : `Press element ${requireString(args, "ref")}`;
+  },
   async execute(args, context): Promise<ToolResult> {
     const ref = requireString(args, "ref");
     const driver = desktopDriver();
@@ -840,6 +851,14 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async focusedElement(context: DesktopExecContext): Promise<FocusedElementResult> {
     return JSON.parse(await runButlerAx(["focused"], context, 5_000)) as FocusedElementResult;
+  }
+
+  /** Non-consuming snapshot read for tier escalation; pressElement still consumes the snapshot. */
+  lookup(ref: string, context: DesktopExecContext): Target | undefined {
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (!snapshot || snapshot.context !== context || !expected) return undefined;
+    return { snapshot: snapshot.app, ref, role: expected.role, label: expected.label };
   }
 
   async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
