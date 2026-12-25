@@ -9,7 +9,6 @@ final class FnKeyMonitor {
   private var localKeyMonitor: Any?
 
   private var comboArmed = false
-  private var comboDirty = false
 
   var onToggle: (@MainActor () -> Void)?
   var onEscapePressed: (@MainActor () -> Void)?
@@ -48,36 +47,25 @@ final class FnKeyMonitor {
   }
 
   private func handleKeyDown(keyCode: UInt16) {
-    if comboArmed {
-      comboDirty = true
-    }
     if keyCode == 53 {
       onEscapePressed?()
     }
   }
 
-  private func handleFlags(_ flags: NSEvent.ModifierFlags) {
+  func handleFlags(_ flags: NSEvent.ModifierFlags) {
     let fnDown = flags.contains(.function)
     let cmdOrCtrlDown = flags.contains(.command) || flags.contains(.control)
+    guard fnDown && cmdOrCtrlDown else {
+      comboArmed = false
+      return
+    }
+    // One toggle per press: act on the press transition only, so holding the
+    // combo (auto-repeated flags events) never re-toggles.
+    guard !comboArmed else { return }
+    comboArmed = true
     let extraModifiers = !flags.intersection([.option, .shift]).isEmpty
-
-    if fnDown && cmdOrCtrlDown && !extraModifiers {
-      if !comboArmed {
-        comboArmed = true
-        comboDirty = false
-      }
-    } else if comboArmed {
-      if extraModifiers {
-        comboDirty = true
-      }
-      if !fnDown && !cmdOrCtrlDown {
-        let shouldFire = !comboDirty
-        comboArmed = false
-        comboDirty = false
-        if shouldFire {
-          onToggle?()
-        }
-      }
+    if !extraModifiers {
+      onToggle?()
     }
   }
 }

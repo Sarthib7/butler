@@ -37,13 +37,33 @@ export interface Target {
   label: string;
 }
 
-function hasWord(label: string, words: string[]): boolean {
+/** Lowercased tokens of a label, split on non-alphanumeric and camelCase boundaries so "PayNow" yields pay, now. */
+function labelTokens(label: string): string[] {
+  return label
+    .split(/[^a-zA-Z0-9]+/)
+    .flatMap((chunk) => chunk.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/))
+    .filter(Boolean)
+    .map((token) => token.toLowerCase());
+}
+
+/**
+ * Word match on page-controlled labels. Multi-word entries match as phrases; single words match
+ * whole tokens; `prefixWords` also match token prefixes, because pages glue money verbs into
+ * compounds such as "PayNow" or "Paynow" to slip past exact-token checks. Over-triggering fails
+ * safe: a higher tier only asks for approval.
+ */
+function hasWord(label: string, words: string[], prefixWords: string[] = []): boolean {
   const lower = label.toLowerCase();
-  const tokens = lower.split(/[^a-z0-9]+/i).filter(Boolean);
-  return words.some((word) => {
+  const tokens = labelTokens(label);
+  const spaced = tokens.join(" ");
+  const phraseOrToken = words.some((word) => {
     const normalized = word.toLowerCase();
-    return normalized.includes(" ") ? lower.includes(normalized) : tokens.includes(normalized);
+    return normalized.includes(" ")
+      ? lower.includes(normalized) || spaced.includes(normalized)
+      : tokens.includes(normalized);
   });
+  const byPrefix = prefixWords.some((word) => tokens.some((token) => token.startsWith(word)));
+  return phraseOrToken || byPrefix;
 }
 
 /** Tier from the resolved target, not from the tool name. */
@@ -66,14 +86,13 @@ export function targetTier(role: string, label: string): Tier {
       "iban",
       "delete account",
       "close account",
-    ])
+    ], ["pay", "buy", "checkout", "transfer", "donate", "purchase"])
   ) {
     return "T3";
   }
   const acts = ["button", "link", "menuitem", "submit", "tab"].includes(role.toLowerCase());
   if (acts && /^[\s✓✔☑]+$/u.test(label.trim())) return "T2";
   if (
-    acts &&
     hasWord(label, [
       "submit",
       "send",
@@ -149,6 +168,9 @@ export type Event =
   | { type: "authority"; snapshot: AuthoritySnapshot }
   | { type: "observe"; snapshot: string }
   | { type: "artifacts"; hashes: Record<string, string> }
+  | { type: "stream_start"; fps: number }
+  | { type: "stream_end"; frames: number }
+  | { type: "frame_ref"; hash: string; t: number; seq: number }
   | { type: "stop" }
   | { type: "task_end"; task: number };
 

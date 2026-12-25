@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { JsonObject } from "../core/canonical.js";
-import type { ButlerConfig } from "../config.js";
+import { assertApiKeyEnvName, assertProviderBaseUrl, type ButlerConfig } from "../config.js";
 import { assertWorkspace } from "../core/workspace.js";
-import { createProvider } from "../providers/index.js";
+import { assertProviderReady, createProvider } from "../providers/index.js";
 import type { ProviderConfig } from "../providers/types.js";
+import { missingPresetKeyEnv, probePowerSource, presetById } from "../providers/catalog.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
 import { AgentRunner, type TaskTelemetry } from "./agent.js";
 import { ApprovalBroker } from "./approvals.js";
 import { AuthorityStore } from "./authority.js";
+import { ScreenStream, screenStreamTool } from "./stream.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "max_steps" | "stopped";
 
@@ -26,12 +28,15 @@ export interface TaskRecord {
   actions: ActionExecution[];
   telemetry?: TaskTelemetry;
   browserSpace?: string;
+  /** Whether the live screen was requested for this task. */
+  live?: boolean;
 }
 
 interface RunningTask {
   record: TaskRecord;
   abort: AbortController;
   actionRunner?: ActionRunner;
+  stream?: ScreenStream;
 }
 
 export function sanitizeProviderPatch(patch: Partial<ProviderConfig> | undefined): Partial<ProviderConfig> {
@@ -42,11 +47,27 @@ export function sanitizeProviderPatch(patch: Partial<ProviderConfig> | undefined
   return out;
 }
 
+export interface ProviderSnapshot {
+  type: ProviderConfig["type"];
+  baseUrl: string;
+  model: string;
+  apiKeyEnv?: string;
+}
+
+export interface AttachProviderInput {
+  baseUrl?: string;
+  /** Catalog preset id (see providers/catalog.ts). Takes precedence over baseUrl. */
+  presetId?: string;
+  model?: string;
+  apiKeyEnv?: string;
+}
+
 export interface StartTaskOptions {
   prompt: string;
   provider?: Partial<ProviderConfig>;
   maxSteps?: number;
   auto?: boolean;
+  live?: boolean;
   browserSpace?: string;
 }
 
@@ -177,8 +198,50 @@ export class ButlerService {
     return this.tasks.get(id)?.record;
   }
 
+  providerSnapshot(): ProviderSnapshot {
+    const { type, baseUrl, model, apiKeyEnv } = this.config.provider;
+    return { type, baseUrl, model, ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}) };
+  }
+
+  async attachProvider(input: AttachProviderInput, fetchImpl?: typeof fetch): Promise<ProviderSnapshot> {
+    if (typeof input?.presetId === "string" && input.presetId !== "") {
+      const preset = presetById(input.presetId);
+      if (!preset) throw new TypeError(`unknown presetId "${input.presetId}"`);
+      // Preset attach is catalog-driven: apiKeyEnv comes from the preset, callers cannot override it.
+      if (typeof input.model !== "string" || input.model === "") throw new TypeError("model must be a non-empty string");
+      const missingKey = missingPresetKeyEnv(preset);
+      if (missingKey) throw new TypeError(`missing key: ${missingKey}`);
+      // Probe before mutating so a dead endpoint never replaces the current provider (audit V4).
+      await probePowerSource(preset, fetchImpl ?? fetch);
+      const next: ProviderConfig = {
+        ...this.config.provider,
+        type: preset.type,
+        baseUrl: preset.baseUrl,
+        model: input.model,
+      };
+      // A keyless preset must never inherit the previous provider's key variable.
+      if (preset.apiKeyEnv) next.apiKeyEnv = preset.apiKeyEnv;
+      else delete next.apiKeyEnv;
+      this.config.provider = next;
+      return this.providerSnapshot();
+    }
+
+    if (typeof input?.baseUrl !== "string") throw new TypeError("baseUrl must be a string");
+    // Loopback only, unless the operator explicitly opted into remote providers (audit V4).
+    assertProviderBaseUrl(input.baseUrl);
+    const provider: ProviderConfig = { ...this.config.provider, type: "openai-compatible", baseUrl: input.baseUrl };
+    delete provider.apiKeyEnv; // an endpoint change never inherits the previous key variable (matches mergeConfig)
+    if (typeof input.model === "string" && input.model !== "") provider.model = input.model;
+    if (typeof input.apiKeyEnv === "string" && input.apiKeyEnv !== "") provider.apiKeyEnv = assertApiKeyEnvName(input.apiKeyEnv);
+    this.config.provider = provider;
+    return this.providerSnapshot();
+  }
+
   startTask(options: StartTaskOptions): TaskRecord {
     if (!options.prompt.trim()) throw new Error("prompt must be non-empty");
+    // Fail fast before queuing: an unconfigured daemon must tell the user to pick a provider and
+    // model, never silently run a branded default. An explicit per-task model patch is a choice.
+    assertProviderReady({ ...this.config.provider, ...sanitizeProviderPatch(options.provider) });
     const space = parseBrowserSpace(options.browserSpace);
     if (this.tasks.size >= 200) {
       const finished = [...this.tasks.values()].filter((task) => task.record.endedAt).sort((a, b) => (a.record.endedAt ?? 0) - (b.record.endedAt ?? 0));
@@ -187,8 +250,8 @@ export class ButlerService {
     }
     const id = randomUUID();
     const abort = new AbortController();
-    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}) };
-    const running = { record, abort };
+    const record: TaskRecord = { id, prompt: options.prompt, status: "queued", createdAt: Date.now(), actions: [], ...(space ? { browserSpace: space } : {}), ...(options.live === true ? { live: true } : {}) };
+    const running: RunningTask = { record, abort };
     const spacePath = space ? browserSpacePath(this.config.workspace, space, true) : undefined;
     let releaseLock: (() => void) | undefined;
     if (space && spacePath) {
@@ -210,10 +273,16 @@ export class ButlerService {
     record.startedAt = Date.now();
     const transcriptPath = this.transcriptPath(id);
     record.transcriptPath = transcriptPath;
+    const liveStream = this.config.policy.liveStream;
     let actionRunner: ActionRunner | undefined;
+    let stream: ScreenStream | undefined;
     let status: "completed" | "failed" | "max_steps" = "failed";
     try {
       if (record.browserSpace) browserSpacePath(this.config.workspace, record.browserSpace);
+      if (options.live === true) {
+        stream = new ScreenStream(liveStream, { cwd: this.config.workspace });
+        running.stream = stream;
+      }
       actionRunner = new ActionRunner({
         workspace: this.config.workspace,
         broker: this.broker,
@@ -223,8 +292,24 @@ export class ButlerService {
         signal: abort.signal,
         taskId: id,
         authority: this.authority,
+        ...(stream ? { extraTools: [screenStreamTool(stream, liveStream)] } : {}),
       });
       running.actionRunner = actionRunner;
+      if (stream) {
+        // Watching the screen is consented to once, per task, through the same digest-bound
+        // proposal path as every other action. A decline, a timeout, or a helper that cannot
+        // start leaves the task running with no stream instead of failing it.
+        const gate = await actionRunner.executeToolCall("screen.stream", { fps: liveStream.fps });
+        if (gate.status === "executed" && stream.error === null) {
+          // The stream actually started: from here on, on-screen content is untrusted input.
+          actionRunner.screenUntrusted = true;
+          actionRunner.record({ type: "stream_start", fps: liveStream.fps });
+        } else {
+          await stream.stop();
+          delete running.stream;
+          stream = undefined;
+        }
+      }
       const providerConfig: ProviderConfig = {
         ...this.config.provider,
         ...sanitizeProviderPatch(options.provider),
@@ -237,6 +322,7 @@ export class ButlerService {
         actionRunner,
         taskId: id,
         maxSteps: options.maxSteps ?? this.config.policy.maxSteps,
+        ...(stream ? { stream, liveMaxAgeMs: liveStream.maxAgeMs } : {}),
         ...(auto ? { auto: true } : {}),
         ...(providerConfig.maxTokens !== undefined ? { maxTokens: providerConfig.maxTokens } : {}),
         ...(providerConfig.temperature !== undefined ? { temperature: providerConfig.temperature } : {}),
@@ -249,6 +335,11 @@ export class ButlerService {
     } catch (error) {
       record.error = error instanceof Error ? error.message : String(error);
     } finally {
+      if (stream) {
+        await stream.stop().catch(() => {});
+        actionRunner?.record({ type: "stream_end", frames: stream.frames });
+        delete running.stream;
+      }
       await actionRunner?.close().catch(() => {});
       try {
         releaseLock?.();
@@ -275,6 +366,7 @@ export class ButlerService {
     sweep();
     running.record.status = "stopped";
     await running.actionRunner?.stop().catch(() => {});
+    await running.stream?.stop().catch(() => {});
     // A proposal can cross the broker registration while the first sweep runs. Sweep again
     // after the runner is stopped so no phantom approval outlives the task.
     sweep();

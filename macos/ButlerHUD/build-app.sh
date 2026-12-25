@@ -39,9 +39,9 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.7</string>
+  <string>0.5.0</string>
   <key>CFBundleVersion</key>
-  <string>8</string>
+  <string>15</string>
   <key>LSUIElement</key>
   <true/>
   <key>LSMinimumSystemVersion</key>
@@ -57,6 +57,10 @@ cat <<PLIST > "$APP_DIR/Contents/Info.plist"
 PLIST
 
 if [[ $# -eq 0 ]]; then
-  codesign --force --sign "${CODESIGN_IDENTITY:--}" "$APP_DIR"
+  SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "warning: ad-hoc signing; this development build is not distributable (releases require a Developer ID identity)" >&2
+  fi
+  codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR"
 fi
 echo "Built $APP_DIR"

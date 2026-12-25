@@ -1,0 +1,41 @@
+/// `butler_native`: the Blood replacement for `macos/ButlerAX/butler-ax` (ADR-0005 stage 1).
+///
+/// This slice is the input-posting surface only: bindings, motion, and the `butler-ax` protocol for
+/// the subcommands that need nothing but CoreGraphics (`position`, `move`, `click`, `drag`,
+/// `scroll`, `key`, `type`). The Accessibility-UI subcommands (`tree`, `focused`, `menus`,
+/// `menu-press`, `ensure-window`, `press`) and screen capture stay on `butler-ax` until their own
+/// slices land.
+///
+/// `ffi` links Apple's frameworks for `CGEvent` posting; the symbol list is exactly what
+/// `butler_native.Cg`, `butler_native.HidSys` and `butler_native.SysSys` bind. `ApplicationServices` joins
+/// the framework list when the Accessibility slice needs `AXIsProcessTrusted`.
+Package {
+    name: "butler_native"
+    version: "0.1.0"
+    entry: "butler_native.main"
+    toolchain: "0.0.23"
+    caps: [.Clock, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "CGDisplayBounds",
+            "CGEventCreate",
+            "CGEventCreateKeyboardEvent",
+            "CGEventCreateMouseEvent",
+            "CGEventCreateScrollWheelEvent2",
+            "CGEventGetLocation",
+            "CGEventKeyboardSetUnicodeString",
+            "CGEventPost",
+            "CGEventSetFlags",
+            "CGEventSetIntegerValueField",
+            "CGEventSetLocation",
+            "CGGetActiveDisplayList",
+            "CGWarpMouseCursorPosition",
+            "CFRelease",
+            "IOHIDCheckAccess",
+            "poll",
+        ]
+        macos: Link {
+            frameworks: ["CoreGraphics", "CoreFoundation", "IOKit"]
+        }
+    }
+}

@@ -1,5 +1,13 @@
 import type { JsonObject } from "../core/canonical.js";
-import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ProviderConfig } from "./types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ChatRequest, ContentPart, ProviderConfig } from "./types.js";
+import { assertUsableProviderBaseUrl, missingKeyFailure, providerHttpFailureFromResponse, providerNetworkFailure } from "./types.js";
+
+function openAiContent(content: string | ContentPart[]): string | Array<Record<string, unknown>> {
+  if (typeof content === "string") return content;
+  return content.map((part): Record<string, unknown> => part.type === "text"
+    ? { type: "text", text: part.text }
+    : { type: "image_url", image_url: { url: `data:${part.mediaType};base64,${part.data}` } });
+}
 
 function openAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
@@ -19,9 +27,9 @@ function openAiMessages(messages: ChatMessage[]): Array<Record<string, unknown>>
       };
     }
     if (message.role === "tool") {
-      return { role: "tool", tool_call_id: message.toolCallId, content: message.content };
+      return { role: "tool", tool_call_id: message.toolCallId, content: openAiContent(message.content) };
     }
-    return { role: message.role, content: message.content };
+    return { role: message.role, content: openAiContent(message.content) };
   });
 }
 
@@ -39,36 +47,41 @@ export class OpenAiCompatibleProvider implements ChatProvider {
 
   async chat(request: ChatRequest): Promise<AssistantResponse> {
     const baseUrl = this.config.baseUrl.replace(/\/$/, "");
+    assertUsableProviderBaseUrl(baseUrl);
     const apiKey = this.config.apiKeyEnv ? process.env[this.config.apiKeyEnv] : undefined;
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        "content-type": "application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        model: request.model,
-        messages: openAiMessages(request.messages),
-        ...(request.tools.length > 0
-          ? {
-              tools: request.tools.map((tool) => ({
-                type: "function",
-                function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
-              })),
-              tool_choice: "auto",
-            }
-          : {}),
-        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-      }),
-      signal: request.signal ? AbortSignal.any([AbortSignal.timeout(120_000), request.signal]) : AbortSignal.timeout(120_000),
-    });
-    if (!response.ok) {
-      const body = await response.text();
-      const safe = apiKey ? body.replaceAll(apiKey, "[REDACTED]") : body;
-      throw new Error(`provider returned ${response.status}: ${safe.slice(0, 800)}`);
+    if (this.config.apiKeyEnv && !apiKey) throw missingKeyFailure(this.config.apiKeyEnv);
+    let response: Response;
+    try {
+      response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "content-type": "application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: request.model,
+          messages: openAiMessages(request.messages),
+          ...(request.tools.length > 0
+            ? {
+                tools: request.tools.map((tool) => ({
+                  type: "function",
+                  function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+                })),
+                tool_choice: "auto",
+                parallel_tool_calls: true,
+              }
+            : {}),
+          ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        }),
+        signal: request.signal ? AbortSignal.any([AbortSignal.timeout(120_000), request.signal]) : AbortSignal.timeout(120_000),
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      throw providerNetworkFailure(error);
     }
+    if (!response.ok) throw await providerHttpFailureFromResponse(response, this.kind, this.config.apiKeyEnv, apiKey);
     const json = (await response.json()) as Record<string, unknown>;
     const choices = Array.isArray(json.choices) ? json.choices : [];
     const first = choices[0] as Record<string, unknown> | undefined;

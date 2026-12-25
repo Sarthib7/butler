@@ -8,6 +8,7 @@ func hudLog(_ message: String) {
 
 @MainActor
 final class VoiceRecognizer {
+  private let settings: AppSettings
   private let audioEngine = AVAudioEngine()
   private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer()
   private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -18,6 +19,19 @@ final class VoiceRecognizer {
   private var isListening = false
   private var bufferCount = 0
   private var sessionGeneration: UInt64 = 0
+
+  init(settings: AppSettings) {
+    self.settings = settings
+  }
+
+  // Used for both task dictation and voice approvals. Fail before opening the mic.
+  static func makeRequest(supportsOnDevice: Bool, localOnly: Bool) -> SFSpeechAudioBufferRecognitionRequest? {
+    guard supportsOnDevice || !localOnly else { return nil }
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.requiresOnDeviceRecognition = supportsOnDevice
+    return request
+  }
 
   func requestPermissions() async -> Result<Void, Error> {
     let micGranted = await withCheckedContinuation { continuation in
@@ -67,10 +81,10 @@ final class VoiceRecognizer {
     lastSpeechChangeAt = nil
     bufferCount = 0
 
-    let request = SFSpeechAudioBufferRecognitionRequest()
-    request.shouldReportPartialResults = true
-    if recognizer.supportsOnDeviceRecognition {
-      request.requiresOnDeviceRecognition = true
+    guard let request = Self.makeRequest(supportsOnDevice: recognizer.supportsOnDeviceRecognition,
+                                         localOnly: settings.onDeviceSpeechOnly) else {
+      onError("On-device speech isn’t available. Choose Type a task from the Butler menu.")
+      return
     }
     recognitionRequest = request
 
@@ -124,7 +138,7 @@ final class VoiceRecognizer {
         let wordCount = trimmed.split(separator: " ").count
         let neededPause = wordCount <= 2 ? max(silenceSeconds, 1.1) : silenceSeconds
         if !trimmed.isEmpty && Date().timeIntervalSince(lastChange) >= neededPause {
-          hudLog("silence trigger: \(trimmed)")
+          hudLog("end of speech detected")
           let spoken = self.stop()
           if !spoken.isEmpty {
             onUtteranceComplete(spoken)
@@ -143,18 +157,17 @@ final class VoiceRecognizer {
           if text != self.latestTranscript {
             self.latestTranscript = text
             self.lastSpeechChangeAt = Date()
-            hudLog("partial: \(text)")
           }
           onUpdate(text, 0.35)
           if isFinal {
-            hudLog("final: \(text)")
+            hudLog("speech recognition finished")
             let spoken = self.stop()
             if !spoken.isEmpty {
               onUtteranceComplete(spoken)
             }
           }
         } else if let errorMessage {
-          hudLog("recognition error: \(errorMessage)")
+          hudLog("speech recognition failed")
           let spoken = self.stop()
           if !spoken.isEmpty {
             onUtteranceComplete(spoken)
@@ -180,7 +193,7 @@ final class VoiceRecognizer {
     recognitionTask?.finish()
     recognitionRequest = nil
     recognitionTask = nil
-    hudLog("stopped listening; transcript=\(latestTranscript)")
+    hudLog("stopped listening")
     return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 

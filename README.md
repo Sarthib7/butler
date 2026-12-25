@@ -103,6 +103,22 @@ Local AI means your Mac processes requests instead of sending them to an online 
 
 **Building from this source?** Setup offers the three providers by name. Choose yours, click **Refresh models**, and select your downloaded model. You can also start speaking from the menu bar with **Talk to Butler**. These changes aren’t in the v0.1.7 download.
 
+### Power sources
+
+Butler is model-agnostic: run it on your own cloud keys or on a local model server. The setup console lists every built-in power source — OpenAI (`OPENAI_API_KEY`), Anthropic (`ANTHROPIC_API_KEY`), and DeepSeek (`DEEPSEEK_API_KEY`) in the cloud, plus Ollama, LM Studio, and Nativ on loopback. Each row shows whether the key's environment variable is set; type a model id and click **Switch**. Butler health-probes the endpoint first and only switches when it responds, so a dead endpoint never replaces your current provider. Keys stay in the environment: config, API, and dashboard only ever handle the variable *name* (`apiKeyEnv`), never the key itself. Local servers you already run are detected by the **Model** card below the picker.
+
+The picker switches the *running* daemon; what Butler boots with comes from `butler.config.json` or the environment — `BUTLER_PROVIDER=nativ` (with optional `BUTLER_PROVIDER_BASE_URL`, `BUTLER_MODEL`, `BUTLER_PROVIDER_API_KEY_ENV`) selects the starting power source at launch.
+
+### Run locally with Nativ
+
+Start the [Nativ](https://runnativ.ai) server, which serves an OpenAI-compatible API at `http://127.0.0.1:8080/v1`. Then run this from the repo:
+
+```bash
+BUTLER_PROVIDER=nativ node dist/cli.js serve
+```
+
+You can also copy `butler.config.nativ.json` to `butler.config.json`. If the Nativ server has an API key, name the environment variable holding it via `BUTLER_PROVIDER_API_KEY_ENV` or `apiKeyEnv` — never write the key into the config. Tool calling depends on the local model loaded in Nativ.
+
 ### Privacy and task history
 
 - **Your AI:** A local address alone doesn’t guarantee local processing. Check that the server runs your model on this Mac and doesn’t forward requests. If you choose an online provider, it receives instructions and relevant results, which may include private content. Its retention policy applies.
@@ -130,6 +146,17 @@ Local AI means your Mac processes requests instead of sending them to an online 
     </td>
   </tr>
 </table>
+
+## Blood native layer
+
+Butler is migrating its native input and screen-capture layer to [Blood](https://blood-lang.org), a memory-safe systems language. The TypeScript daemon stays the product for now; Blood replaces the per-action helper binaries first (ADR-0005). The daemon and the Swift HUD are unchanged until later migration gates pass.
+
+- `blood/butler-native` speaks the same JSON protocol as the Swift `butler-ax` helper (move, click, type, keys, scroll, position, drag) with interpolated cursor motion.
+- Select it with `BUTLER_NATIVE=/absolute/path/to/butler-native`. An invalid value falls back to `butler-ax` and logs one warning. Build it with `blood build` inside `blood/butler-native` (toolchain pinned to 0.0.23).
+- Live screen streaming (`live:true` on a task) uses a capture binary that emits NDJSON frames; a Blood `butler-capture` is replacing the interim Swift implementation behind the same protocol.
+- CI runs `blood check`, `blood lint`, and `blood test` on Linux (`.github/workflows/blood.yml`). The tests are pure, so they need no macOS graphics access.
+
+This is an in-progress migration, not a released feature. See `docs/research/blood.md` and `docs/adr/0005-blood-migration.md`.
 
 ## Under the hood
 
@@ -290,6 +317,8 @@ All routes except `/health` require `Authorization: Bearer $BUTLER_TOKEN`:
 - `GET /v1/approvals` - List pending approvals
 - `POST /v1/approvals/<digest>` - Approve or deny (`{"approve":true}` for T2; add `"confirmation":"<first-8-of-digest>"` for T3)
 - `POST /v1/tools/call` - Invoke one tool directly through the kernel
+- `GET /v1/power-sources` - List the built-in power-source catalog with per-preset key presence (boolean only) and the current provider
+- `POST /v1/provider` - Attach a provider (`{"presetId":"anthropic","model":"..."}` for catalog presets, or `{"baseUrl":"http://127.0.0.1:..."}` for loopback); preset attaches are health-probed and return 502 `provider_unreachable` on failure
 - `GET /v1/transcripts/<id>` - Read a task transcript
 
 </details>
@@ -318,6 +347,7 @@ BUTLER_BROWSER_TEST=1 npm test
 - `src/deciders/` - Pluggable System-1 decider interface (local heuristic and optional TypeSafe Jev adapter)
 - `macos/ButlerHUD/` - SwiftUI menu bar app, dark glass Setup and Diagnostics, Keychain storage, voice HUD, GPU overlay
 - `macos/ButlerAX/` - Native Swift macOS Accessibility helper (`@e1` refs, menus, native mouse, shortcuts)
+- `blood/` - Blood native binaries (`butler-native` input helper; `butler-capture` in progress), pinned toolchain, protocol parity with `butler-ax`
 - `windows/butler-uia.ps1` - Windows UI Automation and `SendInput` backend
 - `docs/index.html` - Static landing page. Live at [butler.ironvale.llc](https://butler.ironvale.llc); deploy with `cf deploy .` from `docs/`. Open directly or preview with `python3 -m http.server 8417 --bind 127.0.0.1 --directory docs`. The three demo videos are simulations and never connect to the daemon.
 - `docs/adr/` - Architecture decision records

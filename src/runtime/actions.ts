@@ -48,6 +48,8 @@ function enqueueOn<T>(queue: { tail: Promise<void> }, work: () => Promise<T>): P
 export class ActionRunner {
   readonly recorder: TranscriptRecorder;
   readonly context: RuntimeToolContext;
+  /** Set by the service once a live screen stream actually starts: on-screen content is untrusted input. */
+  screenUntrusted = false;
   private actionId = 1;
   private readonly untrustedTexts: string[] = [];
   private readonly actionScope: string;
@@ -126,6 +128,7 @@ export class ActionRunner {
 
     const target = tool.target?.(args, this.context);
     const hostRisk = await tool.risk?.(args, this.context);
+    const baseTier = hostRisk?.tier ?? tool.tier;
     let refusal = refusalForArgs(args) ?? hostRisk?.refusal;
     if (tool.target && !target) refusal ??= "the target is not in the current snapshot; take a fresh snapshot";
     const proposal: Proposal = {
@@ -133,8 +136,11 @@ export class ActionRunner {
       scope: this.actionScope,
       tool: tool.name,
       args,
-      tier: hostRisk?.tier ?? tool.tier,
-      tainted: (toolName === "bash.run" && this.untrustedTexts.length > 0) || argsAreTainted(args, this.untrustedTexts),
+      tier: baseTier,
+      // Live frames can carry hostile instructions: while a stream is active, every write/activation
+      // tier asks approval. T0/T1 reads stay untainted so they remain auto and fast.
+      tainted: (this.screenUntrusted && (baseTier === "T2" || baseTier === "T3")) ||
+        (toolName === "bash.run" && this.untrustedTexts.length > 0) || argsAreTainted(args, this.untrustedTexts),
       ...(refusal ? { refusal } : {}),
       readback: await tool.readback(args, this.context),
       ...(target ? { target } : {}),
@@ -176,6 +182,10 @@ export class ActionRunner {
       allEffects.push(...this.record(resultEvent));
       if (effect.tool === "browser.snapshot" && executed.ok && executed.result?.data?.snapshotId) {
         allEffects.push(...this.record({ type: "observe", snapshot: String(executed.result.data.snapshotId) }));
+      }
+      if (effect.tool === "desktop.ui_tree" && executed.ok) {
+        const app = executed.result?.data?.app;
+        if (typeof app === "string" && app !== "") allEffects.push(...this.record({ type: "observe", snapshot: app }));
       }
     };
 

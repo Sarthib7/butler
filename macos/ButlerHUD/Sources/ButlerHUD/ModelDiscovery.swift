@@ -10,10 +10,17 @@ enum ModelDiscoveryError: LocalizedError, Equatable {
   var errorDescription: String? {
     switch self {
     case .invalidEndpoint: return "Enter an HTTPS URL or loopback HTTP URL before refreshing models."
-    case .httpStatus(let code): return "Model server returned HTTP \(code)."
+    case .httpStatus(let code):
+      if code == 401 || code == 403 {
+        return "The provider rejected the API key (HTTP \(code)). Check the key for this provider, then refresh models."
+      }
+      if code == 404 {
+        return "Provider returned 404: the endpoint path is wrong. Check the Endpoint URL includes /v1, then refresh models."
+      }
+      return "Model server returned HTTP \(code)."
     case .responseTooLarge: return "Model list is too large."
-    case .invalidResponse: return "Model server returned an unexpected model list."
-    case .transport: return "Could not reach the model server. Enter a model ID manually."
+    case .invalidResponse: return "Model server returned an unexpected model list. Enter a model ID manually."
+    case .transport: return "Could not reach the model server. Check the endpoint URL and that the server is running, or enter a model ID manually."
     }
   }
 }
@@ -29,9 +36,16 @@ enum ModelDiscovery {
   static let timeout: TimeInterval = 5
   static let maxBytes = 512 * 1024
 
-  static func request(endpoint: String, key: String) -> URLRequest? {
-    guard let address = CustomEndpoint(endpoint),
-          let url = URL(string: "\(address.baseURL)/models") else { return nil }
+  struct DiscoveredModel: Equatable {
+    let id: String
+    let displayName: String?
+  }
+
+  static func request(endpoint: String, key: String, provider: ButlerProvider = .custom) -> URLRequest? {
+    guard let address = CustomEndpoint(endpoint) else { return nil }
+    // Anthropic rejects Bearer auth, so it must use x-api-key.
+    let path = (provider == .anthropic && !address.baseURL.hasSuffix("/v1")) ? "/v1/models" : "/models"
+    guard let url = URL(string: address.baseURL + path) else { return nil }
     let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmedKey.isEmpty {
       guard trimmedKey.utf8.count <= 4096,
@@ -43,36 +57,51 @@ enum ModelDiscovery {
     request.timeoutInterval = timeout
     request.setValue("application/json", forHTTPHeaderField: "accept")
     request.setValue("no-store", forHTTPHeaderField: "cache-control")
-    if !trimmedKey.isEmpty {
-      request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "authorization")
+    if provider == .anthropic {
+      request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+      if !trimmedKey.isEmpty {
+        request.setValue(trimmedKey, forHTTPHeaderField: "x-api-key")
+      }
+    } else if !trimmedKey.isEmpty {
+      request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
     }
     return request
   }
 
-  static func parseModels(_ data: Data) throws -> [String] {
+  static func parseModelEntries(_ data: Data) throws -> [DiscoveredModel] {
     guard data.count <= maxBytes else { throw ModelDiscoveryError.responseTooLarge }
     struct Envelope: Decodable { let data: [Row] }
-    struct Row: Decodable { let id: String }
+    struct Row: Decodable { let id: String; let display_name: String? }
     let envelope: Envelope
     do {
       envelope = try JSONDecoder().decode(Envelope.self, from: data)
     } catch {
       throw ModelDiscoveryError.invalidResponse
     }
-    var seen = Set<String>()
-    var models: [String] = []
-    for row in envelope.data {
-      let id = row.id.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !id.isEmpty, id.utf8.count <= 200,
-            id.rangeOfCharacter(from: .controlCharacters) == nil,
-            AppLogger.scrubSecrets(id) == id else { continue }
-      if seen.insert(id).inserted { models.append(id) }
+    func sanitize(_ raw: String?) -> String? {
+      guard let raw else { return nil }
+      let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !value.isEmpty, value.utf8.count <= 200,
+            value.rangeOfCharacter(from: .controlCharacters) == nil,
+            AppLogger.scrubSecrets(value) == value else { return nil }
+      return value
     }
-    return models.sorted()
+    var seen = Set<String>()
+    var models: [DiscoveredModel] = []
+    for row in envelope.data {
+      guard let id = sanitize(row.id), seen.insert(id).inserted else { continue }
+      let displayName = sanitize(row.display_name).flatMap { $0 == id ? nil : $0 }
+      models.append(DiscoveredModel(id: id, displayName: displayName))
+    }
+    return models.sorted { $0.id < $1.id }
   }
 
-  static func listModels(endpoint: String, key: String) async throws -> [String] {
-    guard let request = request(endpoint: endpoint, key: key) else { throw ModelDiscoveryError.invalidEndpoint }
+  static func parseModels(_ data: Data) throws -> [String] {
+    try parseModelEntries(data).map(\.id)
+  }
+
+  static func listModelEntries(endpoint: String, key: String, provider: ButlerProvider = .custom) async throws -> [DiscoveredModel] {
+    guard let request = request(endpoint: endpoint, key: key, provider: provider) else { throw ModelDiscoveryError.invalidEndpoint }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = timeout
     configuration.timeoutIntervalForResource = timeout
@@ -91,11 +120,15 @@ enum ModelDiscovery {
         guard data.count < maxBytes else { throw ModelDiscoveryError.responseTooLarge }
         data.append(byte)
       }
-      return try parseModels(data)
+      return try parseModelEntries(data)
     } catch let error as ModelDiscoveryError {
       throw error
     } catch {
       throw ModelDiscoveryError.transport
     }
+  }
+
+  static func listModels(endpoint: String, key: String, provider: ButlerProvider = .custom) async throws -> [String] {
+    try await listModelEntries(endpoint: endpoint, key: key, provider: provider).map(\.id)
   }
 }

@@ -1,0 +1,18 @@
+{
+  "workspace": ".",
+  "provider": {
+    "type": "openai-compatible",
+    "baseUrl": "http://127.0.0.1:8080/v1",
+    "model": "local"
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4777
+  },
+  "browser": {
+    "headless": false
+  },
+  "policy": {
+    "maxSteps": 8
+  }
+}

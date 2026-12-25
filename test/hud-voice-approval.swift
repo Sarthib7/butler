@@ -1,9 +1,17 @@
 import AVFoundation
 import Foundation
+import Speech
 
 @main
 struct HudVoiceApprovalChecks {
   @MainActor static func main() {
+    precondition(VoiceRecognizer.makeRequest(supportsOnDevice: false, localOnly: true) == nil)
+    for localOnly in [false, true] {
+      let request = VoiceRecognizer.makeRequest(supportsOnDevice: true, localOnly: localOnly)
+      precondition(request?.requiresOnDeviceRecognition == true)
+    }
+    precondition(VoiceRecognizer.makeRequest(supportsOnDevice: false, localOnly: false)?.requiresOnDeviceRecognition == false)
+
     // Regression check: substrings containing "ok" must never auto-approve T2
     for benign in ["look at this", "it is broken", "check the token", "smoke test", "keyboard shortcut", "book a room"] {
       precondition(HUDState.parseVoiceApproval(benign) == nil, "Unexpected approval match for: \(benign)")

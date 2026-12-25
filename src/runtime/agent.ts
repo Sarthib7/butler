@@ -1,8 +1,9 @@
 import { capText, type JsonObject } from "../core/canonical.js";
-import type { AssistantResponse, ChatMessage, ChatProvider, ProviderToolCall } from "../providers/types.js";
+import type { AssistantResponse, ChatMessage, ChatProvider, ContentPart, ProviderToolCall } from "../providers/types.js";
 import { canonicalToolName, providerToolName, publicToolSpecs } from "../tools/registry.js";
 import type { ToolDefinition } from "../tools/types.js";
 import { ActionRunner, type ActionExecution } from "./actions.js";
+import { frameLabel, frameRefEvent, type LiveFrameSource } from "./stream.js";
 import { matchInstantCommand } from "./instant.js";
 
 const SYSTEM_PROMPT = `You are Butler, a local computer-use coordination agent.
@@ -20,6 +21,7 @@ Rules:
 - When working inside the user's visible desktop browser (Brave Browser, Safari, Google Chrome) via desktop.*, NEVER call browser.* tools (browser.* launches a separate blank browser window and steals focus).
 - To close all Finder windows on macOS, use desktop.menu_click File > Close All (Cmd+Q does not quit Finder).
 - Act directly without asking unnecessary clarifying questions; default to Brave Browser when the user says 'the browser' and pick sensible defaults immediately.
+- Batch independent actions: when several tool calls need none of each other's results and none changes screen/page state another relies on, emit them all as multiple tool calls in one response; they execute in order without a model turn between them. Only wait for a result when the next action depends on it, and never reuse browser refs across actions that can change the page.
 - Never claim an action succeeded unless a tool actually executed and succeeded in this turn.
 - Keep everything visibly interactive through the cursor: inspect visible UI elements and window bounds with desktop.ui_tree, click buttons/fields with desktop.press_element or desktop.mouse_click, click a TextArea to focus it before desktop.type_text, and draw shapes or sketches with one or more desktop.mouse_drag polylines inside the visible window/canvas bounds.
 - In Apple Notes: open Notes with desktop.open_app, create a new note by clicking the New Note button via desktop.press_element (or desktop.key_press command+n), click the note body TextArea before typing, and for drawing/sketching click the drawing/markup button or drag multi-point strokes across the note canvas with desktop.mouse_drag.
@@ -27,6 +29,38 @@ Rules:
 - Stop and ask the user when the requested action is ambiguous or outside the workspace.
 
 When the task is complete, answer in one concise sentence suitable for speaking aloud.`;
+
+export const FRAME_WINDOW_SIZE = 3;
+
+const FRAME_OMITTED_TEXT = "[frame omitted]";
+
+function countImageParts(messages: ChatMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (Array.isArray(message.content)) count += message.content.filter((part) => part.type === "image").length;
+  }
+  return count;
+}
+
+export function capImageParts(messages: ChatMessage[], keep = FRAME_WINDOW_SIZE): ChatMessage[] {
+  const total = countImageParts(messages);
+  if (total <= keep) return messages;
+  let seen = 0;
+  return messages.map((message): ChatMessage => {
+    if (message.role === "system" || message.role === "assistant") return message;
+    if (typeof message.content === "string") return message;
+    const parts = message.content;
+    if (!parts.some((part) => part.type === "image")) return message;
+    const content: ContentPart[] = parts.map((part) => {
+      if (part.type !== "image") return part;
+      seen += 1;
+      return seen <= total - keep ? { type: "text", text: FRAME_OMITTED_TEXT } : part;
+    });
+    return { ...message, content };
+  });
+}
+
+const DEFAULT_LIVE_MAX_AGE_MS = 5_000;
 
 export interface StepTelemetry {
   step: number;
@@ -67,6 +101,8 @@ export interface AgentRunnerOptions {
   taskId: string;
   maxSteps?: number;
   auto?: boolean;
+  stream?: LiveFrameSource;
+  liveMaxAgeMs?: number;
   maxTokens?: number;
   temperature?: number;
   onAction?: (action: ActionExecution) => void;
@@ -75,6 +111,7 @@ export interface AgentRunnerOptions {
 
 export class AgentRunner {
   private actions: ActionExecution[] = [];
+  private lastFrameSeq = -1;
 
   constructor(private readonly options: AgentRunnerOptions) {}
 
@@ -84,6 +121,7 @@ export class AgentRunner {
     const taskNumber = 1;
     const { actionRunner, provider } = this.options;
     this.actions = [];
+    this.lastFrameSeq = -1;
     actionRunner.record({ type: "task_start", task: taskNumber, text: prompt });
     if (this.options.auto) {
       actionRunner.record({ type: "auto_mode", on: true, scope: { type: "task" } });
@@ -118,6 +156,7 @@ export class AgentRunner {
         for (let step = 1; step <= maxSteps; step += 1) {
           if (actionRunner.options.signal?.aborted) throw new Error("task stopped");
           completedSteps = step;
+          this.attachLiveFrame(messages);
           const metrics: StepTelemetry = { step, inferenceMs: 0, toolCalls: 0 };
           steps.push(metrics);
           const inferenceStartedAt = performance.now();
@@ -125,7 +164,7 @@ export class AgentRunner {
           try {
             response = await provider.chat({
               model: this.options.model,
-              messages,
+              messages: capImageParts(messages),
               tools,
               ...(this.options.maxTokens !== undefined ? { maxTokens: this.options.maxTokens } : {}),
               ...(this.options.temperature !== undefined ? { temperature: this.options.temperature } : {}),
@@ -186,6 +225,24 @@ export class AgentRunner {
     };
   }
 
+  private attachLiveFrame(messages: ChatMessage[]): void {
+    const stream = this.options.stream;
+    if (!stream) return;
+    const frame = stream.latest();
+    if (!frame || frame.seq <= this.lastFrameSeq) return;
+    const maxAgeMs = this.options.liveMaxAgeMs ?? DEFAULT_LIVE_MAX_AGE_MS;
+    if (Date.now() - frame.t > maxAgeMs) return;
+    this.lastFrameSeq = frame.seq;
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: frameLabel(frame) },
+        { type: "image", mediaType: frame.mediaType, data: frame.data },
+      ],
+    });
+    this.options.actionRunner.record(frameRefEvent(frame));
+  }
+
   private async executeProviderCall(call: ProviderToolCall): Promise<ChatMessage> {
     const canonicalName = canonicalToolName(call.name, this.options.extraTools);
     try {
@@ -194,11 +251,15 @@ export class AgentRunner {
       this.options.onAction?.(action);
       const statusLine = `status: ${action.status}`;
       const body = action.output || action.result?.content || "";
+      const statusText = capText(`${statusLine}\n${body}`, 8_000).text;
+      const image = action.result?.image;
       return {
         role: "tool",
         toolCallId: call.id,
         name: call.name,
-        content: capText(`${statusLine}\n${body}`, 8_000).text,
+        content: image
+          ? [{ type: "text", text: statusText }, { type: "image", mediaType: image.mediaType, data: image.data }]
+          : statusText,
       };
     } catch (error) {
       return {

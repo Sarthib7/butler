@@ -1,0 +1,230 @@
+/// `butler-capture`: the resident frame producer behind `butler-ax stream`'s wire protocol
+/// (ADR-0005 stage 1, BL-06; the protocol this file implements is the one documented in
+/// `macos/ButlerAX/butler-ax.swift`'s LIVE SCREEN PROTOCOL block and `src/runtime/stream.ts`).
+///
+///   argv:   `butler-capture stream <fps> <maxWidth> <quality>` — the daemon spawns exactly
+///           these four words with stdin closed; fps 1-4 integer, maxWidth 640-1920 integer,
+///           quality 0.3-0.95. Any other subcommand, argument count, or non-numeric word is a
+///           fatal argument error. This intake must stay in sync with the protocol headers in
+///           `src/runtime/stream.ts` and `macos/ButlerAX/butler-ax.swift` (LIVE SCREEN PROTOCOL).
+///   stdout: NDJSON, one JSON object per line:
+///           {"t": <epoch ms>, "hash": "<sha256 hex of the JPEG bytes>",
+///            "mediaType": "image/jpeg", "data": "<base64 JPEG>"}
+///           - a frame whose hash equals the previous emitted frame is not re-emitted;
+///           - a fatal problem is one line {"error": "<message>"} followed by exit code 2
+///             (same exit for bad arguments or a non-macOS host).
+///   signals: exits 0 on SIGTERM/SIGINT (checked once per frame interval); the reader escalates
+///           to SIGKILL after 2 s, and the interval is at most 1 s at the minimum fps of 1.
+///   storage: nothing is written to disk; frames exist only in stdout lines.
+///
+/// Capture is the C slice (`CGWindowListCreateImage`, see `capture.blood`), never SCStream
+/// delegates; a missing Screen Recording grant makes the grab `NULL` and is the JSON error +
+/// exit 2 above.
+namespace butler_capture
+
+/// `butler-ax stream`'s argument messages, kept verbatim: the reader surfaces them to the model.
+pub const MSG_FPS: str = "fps must be an integer from 1 to 4"
+pub const MSG_MAX_WIDTH: str = "maxWidth must be an integer from 640 to 1920"
+pub const MSG_QUALITY: str = "quality must be a number from 0.3 to 0.95"
+pub const MSG_CAPTURE: str = "screen capture failed; grant Screen Recording permission (System Settings -> Privacy & Security -> Screen Recording)"
+pub const MSG_ENCODE: str = "jpeg encoding failed"
+
+/// An unusable argv: wrong subcommand, wrong argument count, or a non-numeric word.
+pub const MSG_ARGS: str = "invalid JSON arguments line"
+
+/// The signal watcher could not be opened, so a clean SIGTERM/SIGINT exit is impossible.
+pub const MSG_SIGNALS: str = "signal watcher failed"
+
+/// A non-macOS host: the C capture slice is macOS-only.
+pub const MSG_UNSUPPORTED: str = "butler-capture requires macOS (CoreGraphics screen capture)"
+
+/// One stdout frame line: `{"t":..,"hash":..,"mediaType":..,"data":..}` (`butler-ax`'s
+/// `StreamFrameOut`; the reader assigns its own `seq` and ignores unknown fields).
+@derive(std.Json)
+pub struct FrameOut {
+    pub t: i64,
+    pub hash: str,
+    pub mediaType: str,
+    pub data: str,
+}
+
+/// One fatal-error line: `{"error":..}`.
+@derive(std.Json)
+pub struct ErrorOut {
+    pub error: str,
+}
+
+/// Validated stream settings from the argv words.
+@derive(Copy, Eq, Show)
+pub struct CaptureCfg {
+    pub fps: u64,
+    pub max_width: u64,
+    pub quality: f64,
+}
+
+/// The validated settings the argv words ask for: exactly `stream <fps> <maxWidth> <quality>`.
+/// A wrong subcommand, a wrong count, or a non-numeric word is [[MSG_ARGS]]; a parsed value
+/// outside its range is that field's range message, checked in the daemon's argument order.
+pub fn parse_argv(args: [str]) -> Result<CaptureCfg, str> {
+    if args.len() != 4 {
+        return .Err(MSG_ARGS)
+    }
+    if args[0] != "stream" {
+        return .Err(MSG_ARGS)
+    }
+    let fps = match i64_or_none(args[1]) {
+        .Some(v) if v >= 1 && v <= 4 => v.to_u64(),
+        .Some(_) => return .Err(MSG_FPS),
+        .None => return .Err(MSG_ARGS),
+    }
+    let max_width = match i64_or_none(args[2]) {
+        .Some(v) if v >= 640 && v <= 1920 => v.to_u64(),
+        .Some(_) => return .Err(MSG_MAX_WIDTH),
+        .None => return .Err(MSG_ARGS),
+    }
+    let quality = match f64_or_none(args[3]) {
+        .Some(v) if v >= 0.3 && v <= 0.95 => v,
+        .Some(_) => return .Err(MSG_QUALITY),
+        .None => return .Err(MSG_ARGS),
+    }
+    .Ok(CaptureCfg { fps, max_width, quality })
+}
+
+/// `std.num.parse_i64` as an `Option`: a word that is not a whole number (or overflows) is
+/// `.None`, which `parse_argv` answers with [[MSG_ARGS]].
+priv fn i64_or_none(raw: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(raw)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// `std.num.parse_f64` as an `Option`, since a non-numeric quality word is [[MSG_ARGS]].
+priv fn f64_or_none(raw: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// `bytes` as lowercase hex.
+pub fn hex_lower(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let hi = ((b >> 4) & 0x0F).to_u64()
+        let lo = (b & 0x0F).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+/// The SHA-256 hex digest of `jpeg` — the protocol's `hash` field and dedup key.
+pub fn frame_hash(jpeg: [u8]) -> str {
+    hex_lower(std.crypto.sha256(jpeg))
+}
+
+/// Whether `hash` may be emitted after a frame hashed `last` was: the hash-skip dedup rule.
+pub fn should_emit(last: str, hash: str) -> bool {
+    last != hash
+}
+
+/// One NDJSON frame line (without its trailing newline).
+pub fn frame_line(t_ms: i64, move hash: str, move data: str) -> str {
+    std.json.encode(FrameOut { t: t_ms, hash, mediaType: "image/jpeg", data })
+}
+
+/// `line` plus a newline on stdout; false when the write failed (a reader that is gone).
+pub fn write_line(line: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${line}\n")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// One `{"error":..}` line on stdout, best-effort: a failed write has nowhere left to report.
+pub fn write_error(message: str) needs { std.sys.Stdio } {
+    let line = std.json.encode(ErrorOut { error: message.clone() })
+    let _ = write_line(line)
+}
+
+/// The resident loop: grab one frame per `1 / cfg.fps` second through the [[Grabber]] service,
+/// emit it when its hash differs from the previous emitted frame, and exit 0 as soon as `w`
+/// reports SIGTERM or SIGINT. A denied grab is the permission error line and exit 2, an encode
+/// failure the encode error line and exit 2, a failed stdout write exit 1 (the reader is gone
+/// and cannot be told).
+pub fn stream(cfg: CaptureCfg, w: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Stdio, std.sys.Signals, std.sys.Clock, std.tasks.Tasks, Grabber }
+{
+    let last = ""
+    let interval = std.time.millis((1000 / cfg.fps).to_i64())
+    loop {
+        let signaled = try {
+            std.sys.Signals.try_recv(w)? is .Some(_)
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        if signaled {
+            return 0
+        }
+        match Grabber.grab(cfg) {
+            Grab.Denied => {
+                write_error(MSG_CAPTURE)
+                return 2
+            }
+            Grab.EncodeFailed => {
+                write_error(MSG_ENCODE)
+                return 2
+            }
+            Grab.Frame { jpeg } => {
+                let hash = frame_hash(jpeg.view_of())
+                if should_emit(last, hash) {
+                    let line = frame_line(std.time.wall_ns() / 1_000_000, hash.clone(),
+                        std.enc.base64_str(jpeg.view_of(), std.enc.Base64.Standard))
+                    last = hash
+                    if !write_line(line) {
+                        return 1
+                    }
+                }
+            }
+        }
+        let slept = try {
+            std.tasks.sleep(interval)?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => false,
+        }
+        if !slept {
+            return 0
+        }
+    }
+}
+
+/// The stream binary: arguments from argv (`stream <fps> <maxWidth> <quality>`), frames on
+/// stdout, exit 2 with one `{"error":..}` line on any protocol failure, exit 0 on SIGTERM/SIGINT.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    if !(std.os.target() is .MacOs) {
+        write_error(MSG_UNSUPPORTED)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, Capture, LiveGrabber } {
+        let argv = std.os.args()
+        let cfg = match parse_argv(argv.view_of()) {
+            .Ok(c) => c,
+            .Err(message) => {
+                write_error(message)
+                return 2
+            }
+        }
+        let watch: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+        let opened: Option<std.sys.SignalWatcher> = try {
+            Option.Some(std.sys.Signals.open(watch)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        let .Some(w) = opened else {
+            write_error(MSG_SIGNALS)
+            return 2
+        }
+        let code = stream(cfg, w)
+        let _ = std.sys.Signals.close(move w) ?? ()
+        code
+    }
+}

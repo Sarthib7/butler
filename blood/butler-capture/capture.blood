@@ -1,0 +1,248 @@
+/// The CoreGraphics/ImageIO capture slice: one screen grab per call, downscaled to `max_width`
+/// and JPEG-encoded, with no SCStream delegates. `CGWindowListCreateImage` answers `NULL` when
+/// the Screen Recording grant is missing, which surfaces as [[Grab.Denied]].
+namespace butler_capture
+
+/// `CGImageRef` (`struct __CGImage *`); `NULL` crosses as `.None`.
+@repr(transparent) @derive(Copy, Eq)
+pub struct CgImage {
+    priv raw: u64
+}
+
+/// `CGContextRef` (a bitmap context here).
+@repr(transparent) @derive(Copy, Eq)
+pub struct CgContext {
+    priv raw: u64
+}
+
+/// `CGColorSpaceRef`.
+@repr(transparent) @derive(Copy, Eq)
+pub struct CgColorSpace {
+    priv raw: u64
+}
+
+/// Any owned CoreFoundation object this slice holds: `CFMutableDataRef`, `CFStringRef`,
+/// `CFDictionaryRef`, `CGImageDestinationRef`. All are released with `CFRelease`.
+@repr(transparent) @derive(Copy, Eq)
+pub struct CfRef {
+    priv raw: u64
+}
+
+/// C `CGPoint`; `CGFloat` is `f64` on 64-bit Darwin.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// C `CGSize` (16 bytes).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// C `CGRect` (32 bytes).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgRect {
+    pub origin: CgPoint,
+    pub size: CgSize,
+}
+
+/// C `CFRange` (two `CFIndex` words).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CfRange {
+    pub location: i64,
+    pub length: i64,
+}
+
+/// `CGWindowListOption.kCGWindowListOptionOnScreenOnly`.
+pub const WINDOW_LIST_ON_SCREEN_ONLY: u32 = 1
+
+/// `CGWindowImageOption.kCGWindowImageDefault`.
+pub const WINDOW_IMAGE_DEFAULT: u32 = 0
+
+/// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big` (`1 | (4 << 12)`): 8-bit RGBA
+/// rows, the layout the pixel buffers in this package and its tests fill.
+pub const BITMAP_RGBA_PREMULTIPLIED_LAST: u32 = 16385
+
+/// `kCFStringEncodingUTF8`.
+pub const CF_STRING_UTF8: u32 = 0x08000100
+
+/// The CoreGraphics, CoreFoundation and ImageIO calls, plus the one C helper for the
+/// destination-properties dictionary (see `jpeg_props.c`).
+pub extern service Capture {
+    /// `CGWindowListCreateImage(bounds, listOption, windowID, imageOption)`; `NULL` when the
+    /// Screen Recording grant is missing or nothing is capturable.
+    fn window_list_create_image(move bounds: CgRect, list_option: u32, window_id: u32, image_option: u32) -> Option<CgImage> = "CGWindowListCreateImage"
+    /// `CGImageGetWidth(image)` in pixels.
+    fn image_width(image: CgImage) -> u64 = "CGImageGetWidth"
+    /// `CGImageGetHeight(image)` in pixels.
+    fn image_height(image: CgImage) -> u64 = "CGImageGetHeight"
+    /// `CGImageRelease(image)`.
+    fn image_release(image: CgImage) = "CGImageRelease"
+    /// `CGColorSpaceCreateDeviceRGB()`; owned, release with [[Capture.colorspace_release]].
+    fn colorspace_device_rgb() -> Option<CgColorSpace> = "CGColorSpaceCreateDeviceRGB"
+    /// `CGColorSpaceRelease(space)`.
+    fn colorspace_release(space: CgColorSpace) = "CGColorSpaceRelease"
+    /// `CGBitmapContextCreate(data, width, height, bitsPerComponent, bytesPerRow, space, info)`;
+    /// `.None` data lets CoreGraphics allocate the pixel buffer.
+    fn bitmap_context_create(@ptr data: Option<[u8]>, width: u64, height: u64, bits_per_component: u64, bytes_per_row: u64, space: CgColorSpace, info: u32) -> Option<CgContext> = "CGBitmapContextCreate"
+    /// `CGContextDrawImage(ctx, rect, image)`.
+    fn context_draw_image(ctx: CgContext, move rect: CgRect, image: CgImage) = "CGContextDrawImage"
+    /// `CGBitmapContextCreateImage(ctx)`; owned, release with [[Capture.image_release]].
+    fn context_create_image(ctx: CgContext) -> Option<CgImage> = "CGBitmapContextCreateImage"
+    /// `CGContextRelease(ctx)`.
+    fn context_release(ctx: CgContext) = "CGContextRelease"
+    /// `CFDataCreateMutable(NULL, capacity)`; owned, release with [[Capture.cf_release]].
+    fn data_create_mutable(alloc: u64, capacity: u64) -> Option<CfRef> = "CFDataCreateMutable"
+    /// `CFStringCreateWithCString(NULL, s, encoding)`; owned, release with [[Capture.cf_release]].
+    fn cf_string_create(alloc: u64, s: std.ffi.CStr, encoding: u32) -> Option<CfRef> = "CFStringCreateWithCString"
+    /// `butler_capture_jpeg_props(quality)`: the owned `{ lossy-quality-key: quality }`
+    /// dictionary `CGImageDestinationSetProperties` takes.
+    fn jpeg_props(quality: f64) -> Option<CfRef> = "butler_capture_jpeg_props"
+    /// `CGImageDestinationCreateWithData(data, type, count, options)`.
+    fn dest_create(data: CfRef, uttype: CfRef, count: i64, options: Option<CfRef>) -> Option<CfRef> = "CGImageDestinationCreateWithData"
+    /// `CGImageDestinationSetProperties(dest, props)`.
+    fn dest_set_properties(dest: CfRef, props: CfRef) = "CGImageDestinationSetProperties"
+    /// `CGImageDestinationAddImage(dest, image, properties)`.
+    fn dest_add_image(dest: CfRef, image: CgImage, props: Option<CfRef>) = "CGImageDestinationAddImage"
+    /// `CGImageDestinationFinalize(dest)`; nonzero when the encode succeeded.
+    fn dest_finalize(dest: CfRef) -> u8 = "CGImageDestinationFinalize"
+    /// `CFDataGetLength(data)`.
+    fn data_length(data: CfRef) -> i64 = "CFDataGetLength"
+    /// `CFDataGetBytes(data, range, buf)`; `buf` must hold the range's length.
+    fn data_get_bytes(data: CfRef, move range: CfRange, @ptr mut buf: [u8]) = "CFDataGetBytes"
+    /// `CFRelease(r)`.
+    fn cf_release(r: CfRef) = "CFRelease"
+}
+
+/// What one screen grab answers: JPEG bytes, the missing Screen Recording grant, or an encode
+/// failure inside CoreGraphics/ImageIO.
+pub enum Grab {
+    Frame { jpeg: Vec<u8> },
+    Denied,
+    EncodeFailed,
+}
+
+/// The target size for a `w`x`h` frame downscaled to at most `max_width` pixels wide, aspect
+/// ratio kept and every side at least 1: `w <= max_width` passes through, wider frames scale by
+/// `max_width / w` with the height rounded half-up (`butler-ax stream`'s rule).
+pub fn scaled_size(w: u64, h: u64, max_width: u64) -> (u64, u64) {
+    if w <= max_width {
+        (w, h)
+    } else {
+        let th = (h.to_f64() * max_width.to_f64() / w.to_f64() + 0.5).to_u64()
+        (max_width, std.num.max<u64>(th, 1))
+    }
+}
+
+/// A `CgRect` at `x, y` of size `w, h`.
+priv fn rect_at(x: f64, y: f64, w: f64, h: f64) -> CgRect {
+    CgRect { origin: CgPoint { x, y }, size: CgSize { width: w, height: h } }
+}
+
+/// C's `CGRectInfinite`: origin at `-DBL_MAX / 2`, size `DBL_MAX` square, so
+/// `CGWindowListCreateImage` covers every on-screen window.
+priv fn infinite_rect() -> CgRect {
+    let m = std.f64.MAX
+    rect_at(-(m / 2.0), -(m / 2.0), m, m)
+}
+
+/// `image` scaled to `tw`x`th` through a bitmap context, or `image` itself (same handle, not a
+/// second reference) when the size already matches. `.None` when CoreGraphics refuses.
+priv fn resized(image: CgImage, w: u64, h: u64, tw: u64, th: u64) -> Option<CgImage> needs { Capture } {
+    if tw == w && th == h {
+        return .Some(image)
+    }
+    let .Some(space) = Capture.colorspace_device_rgb() else { return .None }
+    let .Some(ctx) = Capture.bitmap_context_create(.None, tw, th, 8, tw * 4, space, BITMAP_RGBA_PREMULTIPLIED_LAST) else {
+        Capture.colorspace_release(space)
+        return .None
+    }
+    Capture.context_draw_image(ctx, rect_at(0.0, 0.0, tw.to_f64(), th.to_f64()), image)
+    let out = Capture.context_create_image(ctx)
+    Capture.context_release(ctx)
+    Capture.colorspace_release(space)
+    out
+}
+
+/// `image` as JPEG bytes at `quality` (0.0-1.0), or `.None` on any CoreFoundation/ImageIO
+/// failure. Every owned reference is released before returning.
+pub fn jpeg_encode(image: CgImage, quality: f64) -> Option<Vec<u8>> needs { Capture } {
+    let .Some(data) = Capture.data_create_mutable(0, 0) else { return .None }
+    let .Some(uttype) = Capture.cf_string_create(0, c"public.jpeg", CF_STRING_UTF8) else {
+        Capture.cf_release(data)
+        return .None
+    }
+    let .Some(dest) = Capture.dest_create(data, uttype, 1, .None) else {
+        Capture.cf_release(uttype)
+        Capture.cf_release(data)
+        return .None
+    }
+    let .Some(props) = Capture.jpeg_props(quality) else {
+        Capture.cf_release(dest)
+        Capture.cf_release(uttype)
+        Capture.cf_release(data)
+        return .None
+    }
+    Capture.dest_set_properties(dest, props)
+    Capture.cf_release(props)
+    Capture.dest_add_image(dest, image, .None)
+    let finalized = Capture.dest_finalize(dest) != 0
+    Capture.cf_release(dest)
+    Capture.cf_release(uttype)
+    if !finalized {
+        Capture.cf_release(data)
+        return .None
+    }
+    let len = Capture.data_length(data)
+    if len < 0 {
+        Capture.cf_release(data)
+        return .None
+    }
+    let out = Vec.filled<u8>(len.to_u64(), 0)
+    Capture.data_get_bytes(data, CfRange { location: 0, length: len }, mut out)
+    Capture.cf_release(data)
+    .Some(out)
+}
+
+/// Where `stream` gets its frames: the injection seam that lets tests stub the grab (no Screen
+/// Recording grant, no WindowServer) while `main` provides [[LiveGrabber]].
+pub service Grabber {
+    fn grab(cfg: CaptureCfg) -> Grab
+}
+
+/// The real grabber: one frame from the screen per call.
+pub layer LiveGrabber: Grabber needs { Capture } {
+    fn grab(cfg: CaptureCfg) -> Grab {
+        if std.os.target() is .MacOs {
+            grab_macos(cfg)
+        } else {
+            Grab.Denied
+        }
+    }
+}
+
+/// One macOS screen grab: every on-screen window, downscaled to `cfg.max_width`, JPEG-encoded at `cfg.quality`.
+priv fn grab_macos(cfg: CaptureCfg) -> Grab needs { Capture } {
+    let .Some(image) = Capture.window_list_create_image(infinite_rect(), WINDOW_LIST_ON_SCREEN_ONLY, 0, WINDOW_IMAGE_DEFAULT) else {
+        return Grab.Denied
+    }
+    let w = Capture.image_width(image)
+    let h = Capture.image_height(image)
+    let (tw, th) = scaled_size(w, h, cfg.max_width)
+    let .Some(scaled) = resized(image, w, h, tw, th) else {
+        Capture.image_release(image)
+        return Grab.EncodeFailed
+    }
+    let jpeg = jpeg_encode(scaled, cfg.quality)
+    if scaled != image {
+        Capture.image_release(scaled)
+    }
+    Capture.image_release(image)
+    match jpeg {
+        .Some(bytes) => Grab.Frame { jpeg: bytes },
+        .None => Grab.EncodeFailed,
+    }
+}

@@ -1,6 +1,7 @@
 import path from "node:path";
+import type { Target } from "../core/kernel.js";
 import { fileURLToPath } from "node:url";
-import { parseMousePoint, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeResult } from "./desktop-driver.js";
+import { parseMousePoint, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
 import { runProcess, sanitizedEnv } from "./process.js";
 
 export type WindowsScriptRunner = (args: string[], context: DesktopExecContext, timeoutMs: number) => Promise<string>;
@@ -46,6 +47,8 @@ function list(value: unknown, field: string): unknown[] {
 export class WindowsDesktopDriver implements DesktopDriver {
   readonly platform = "win32";
 
+  private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
+
   constructor(private readonly runner: WindowsScriptRunner = runWindowsScript) {}
 
   private async read(args: string[], context: DesktopExecContext): Promise<Record<string, unknown>> {
@@ -75,10 +78,12 @@ export class WindowsDesktopDriver implements DesktopDriver {
   }
 
   typeText(value: string, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     return this.action(["type", Buffer.from(value, "utf8").toString("base64")], context);
   }
 
   keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     return this.action(["key", key, ...(modifiers.length ? [modifiers.join(",")] : [])], context);
   }
 
@@ -91,18 +96,22 @@ export class WindowsDesktopDriver implements DesktopDriver {
   }
 
   mouseClick(x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    this.lastSnapshot = undefined;
     return this.mouseAction(["click", String(x), String(y), String(durationMs)], context);
   }
 
   mouseDrag(points: MousePoint[], durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    this.lastSnapshot = undefined;
     return this.mouseAction(["drag", serializeMousePoints(points), String(durationMs)], context);
   }
 
   scroll(dx: number, dy: number, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     return this.action(["scroll", String(dx), String(dy)], context);
   }
 
   async uiTree(maxElements: number, context: DesktopExecContext): Promise<UiTreeResult> {
+    this.lastSnapshot = undefined;
     const parsed = await this.read(["tree", String(maxElements)], context);
     const elements = list(parsed.elements, "elements").map((entry) => {
       const { ref, role, label, x, y, w, h } = object(entry, "element");
@@ -118,6 +127,7 @@ export class WindowsDesktopDriver implements DesktopDriver {
       if (typeof needed !== "boolean") throw new Error("butler-uia returned invalid visualFallback.needed");
       result.visualFallback = { needed, ...(reason === undefined ? {} : { reason: text(reason, "visualFallback.reason") }) };
     }
+    this.lastSnapshot = { app: result.app, context, elements: new Map(result.elements.flatMap((element) => element.ref ? [[element.ref, element]] : [])) };
     return result;
   }
 
@@ -126,8 +136,20 @@ export class WindowsDesktopDriver implements DesktopDriver {
     return { app: text(app, "app"), role: text(role, "role"), label: text(label, "label"), value: text(value, "value") };
   }
 
-  pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
-    return this.mouseAction(["press", ref, String(durationMs)], context);
+  /** Non-consuming snapshot read for tier escalation; pressElement still consumes the snapshot. */
+  lookup(ref: string, context: DesktopExecContext): Target | undefined {
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (!snapshot || snapshot.context !== context || !expected) return undefined;
+    return { snapshot: snapshot.app, ref, role: expected.role, label: expected.label };
+  }
+
+  async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (snapshot?.context !== context || !expected) throw new Error(`stale element ref ${ref}: run desktop.ui_tree first`);
+    this.lastSnapshot = undefined;
+    return this.mouseAction(["press", ref, String(durationMs), snapshot.app, expected.role, expected.label], context);
   }
 
   async menuBar(maxItems: number, context: DesktopExecContext): Promise<MenuBarResult> {
@@ -142,6 +164,7 @@ export class WindowsDesktopDriver implements DesktopDriver {
   }
 
   menuClick(menu: string, item: string, context: DesktopExecContext): Promise<void> {
+    this.lastSnapshot = undefined;
     return this.action(["menu-press", menu, item], context);
   }
 

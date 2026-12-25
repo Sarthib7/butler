@@ -207,7 +207,11 @@ test("POST /v1/tasks returns 400 for invalid Spaces and 409 for occupied Spaces"
     const occupied = await submit("personal");
     assert.equal(occupied.status, 409);
     assert.deepEqual(await occupied.json(), {
-      error: { code: "browser_space_in_use", message: 'browser space "personal" is already in use' },
+      error: {
+        code: "browser_space_in_use",
+        message: 'browser space "personal" is already in use',
+        hint: "Stop the task using that space, or choose a different browserSpace.",
+      },
     });
   } finally {
     providerResult.resolve(Response.json({ choices: [{ message: { content: "Done." } }] }));

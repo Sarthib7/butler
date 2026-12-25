@@ -41,25 +41,53 @@ test("Windows driver forwards mutation commands as individual arguments with the
   }
 });
 
-test("Windows driver parses cursor movement and UI Automation presses", async (t) => {
+test("Windows driver parses cursor movement actions", async (t) => {
   const start = { x: -600, y: 1080 };
   const end = { x: -500, y: 920 };
   const motion = { start, end, method: "SendInput" };
-  const press = { start, end, method: "UIAInvoke" };
   const runner = t.mock.fn<WindowsScriptRunner>(async ([command]) => JSON.stringify(
-    command === "position" ? start : command === "press" ? press : motion,
+    command === "position" ? start : motion,
   ));
   const driver = new WindowsDesktopDriver(runner);
   assert.deepEqual(await driver.mousePosition(context), start);
   assert.deepEqual(await driver.mouseMove(-500, 920, 150, context), motion);
   assert.deepEqual(await driver.mouseClick(-500, 920, 0, context), motion);
-  assert.deepEqual(await driver.pressElement("@e42", 325, context), press);
   assert.deepEqual(runner.mock.calls.map((call) => call.arguments[0]), [
     ["position"],
     ["move", "-500", "920", "150"],
     ["click", "-500", "920", "0"],
-    ["press", "@e42", "325"],
   ]);
+});
+
+test("Windows element presses require a fresh snapshot bound to the same task (V12)", async (t) => {
+  const run = t.mock.fn<WindowsScriptRunner>(async (args) => {
+    if (args[0] === "tree") {
+      return JSON.stringify({
+        app: "notepad",
+        window: "Fixture",
+        elements: [{ ref: "@e1", role: "Button", label: "Save", x: 10, y: 20, w: 5, h: 6 }],
+      });
+    }
+    if (args[0] === "press") return '{"start":{"x":0,"y":0},"end":{"x":10,"y":20},"method":"UIAInvoke"}';
+    return '{"ok":true}';
+  });
+  const driver = new WindowsDesktopDriver(run);
+  const task = { workspace: "C:\\workspace" };
+  const otherTask = { ...task };
+  const stale = /stale element ref @e1: run desktop.ui_tree first/;
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  assert.equal(run.mock.callCount(), 0);
+  await driver.uiTree(5, task);
+  await assert.rejects(driver.pressElement("@e1", 250, otherTask), stale);
+  await driver.pressElement("@e1", 250, task);
+  assert.deepEqual(run.mock.calls[1]?.arguments[0], ["press", "@e1", "250", "notepad", "Button", "Save"]);
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  await driver.uiTree(5, task);
+  await driver.menuClick("File", "New", task);
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
+  await driver.uiTree(5, task);
+  await driver.keyPress("enter", [], task);
+  await assert.rejects(driver.pressElement("@e1", 250, task), stale);
 });
 
 test("Windows driver marshals a drag as one polyline argument", async (t) => {

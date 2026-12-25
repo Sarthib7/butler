@@ -68,6 +68,24 @@ test("target tier comes from role and label", () => {
   assert.equal(targetTier("textbox", "Amount"), "T1");
 });
 
+test("compound payment labels cannot downgrade T3 (V1)", () => {
+  assert.equal(targetTier("button", "PayNow"), "T3");
+  assert.equal(targetTier("button", "BuyNow"), "T3");
+  assert.equal(targetTier("button", "Paynow"), "T3");
+  assert.equal(targetTier("button", "Checkout"), "T3");
+  assert.equal(targetTier("button", "TransferFunds"), "T3");
+  assert.equal(targetTier("button", "DeleteAccount"), "T3");
+  assert.equal(targetTier("link", "Subscribe Now"), "T2");
+});
+
+test("destructive label words apply regardless of page-supplied role (V8)", () => {
+  assert.equal(targetTier("heading", "Delete"), "T2");
+  assert.equal(targetTier("text", "Remove"), "T2");
+  assert.equal(targetTier("generic", "Submit"), "T2");
+  assert.equal(targetTier("heading", "PayNow"), "T3");
+  assert.equal(targetTier("textbox", "Amount"), "T1");
+});
+
 test("stale targets fail closed on propose and approve", () => {
   const target = { snapshot: "snap1", ref: "1", role: "button", label: "Save" };
   const p = proposal({ tier: "T1", target });

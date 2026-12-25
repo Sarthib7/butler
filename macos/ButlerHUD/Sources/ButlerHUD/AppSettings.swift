@@ -2,9 +2,39 @@ import Foundation
 import Observation
 import Security
 
+/// How long the HUD keeps its own log file on disk. "Keep forever" is the
+/// non-destructive default: nothing is ever deleted unless the user explicitly
+/// picks a finite window.
+enum LogRetention: String, CaseIterable, Identifiable, Hashable {
+  case forever
+  case oneDay
+  case sevenDays
+  case thirtyDays
+
+  var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .forever: "Keep forever"
+    case .oneDay: "1 day"
+    case .sevenDays: "7 days"
+    case .thirtyDays: "30 days"
+    }
+  }
+  var days: Int? {
+    switch self {
+    case .forever: nil
+    case .oneDay: 1
+    case .sevenDays: 7
+    case .thirtyDays: 30
+    }
+  }
+}
+
 enum ButlerProvider: String, CaseIterable, Identifiable {
+  case unselected
   case openai
   case anthropic
+  case deepseek
   case ollama
   case lmStudio
   case lemonade
@@ -13,8 +43,10 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
   var id: Self { self }
   var displayName: String {
     switch self {
+    case .unselected: "Not selected"
     case .openai: "OpenAI"
     case .anthropic: "Anthropic"
+    case .deepseek: "DeepSeek"
     case .ollama: "Ollama"
     case .lmStudio: "LM Studio"
     case .lemonade: "Lemonade"
@@ -23,19 +55,22 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
   }
   var apiKeyEnv: String {
     switch self {
+    case .unselected: ""
     case .openai: "OPENAI_API_KEY"
     case .anthropic: "ANTHROPIC_API_KEY"
+    case .deepseek: "DEEPSEEK_API_KEY"
     case .ollama: "OLLAMA_API_KEY"
     case .lmStudio: "LMSTUDIO_API_KEY"
     case .lemonade: "LEMONADE_API_KEY"
     case .custom: "BUTLER_CUSTOM_API_KEY"
     }
   }
-  var defaultModel: String { recommendedModels.first ?? "" }
   var defaultBaseURL: String {
     switch self {
+    case .unselected: ""
     case .openai: "https://api.openai.com/v1"
-    case .anthropic: "https://api.anthropic.com"
+    case .anthropic: "https://api.anthropic.com/v1"
+    case .deepseek: "https://api.deepseek.com"
     case .ollama: "http://localhost:11434/v1"
     case .lmStudio: "http://localhost:1234/v1"
     case .lemonade: "http://localhost:13305/v1"
@@ -47,13 +82,14 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     switch self {
     case .openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"]
     case .anthropic: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
-    case .ollama, .lmStudio, .lemonade, .custom: []
+    case .deepseek: ["deepseek-flash", "deepseek-chat"]
+    case .unselected, .ollama, .lmStudio, .lemonade, .custom: []
     }
   }
   var usesEditableEndpoint: Bool {
     switch self {
     case .ollama, .lmStudio, .lemonade, .custom: true
-    case .openai, .anthropic: false
+    case .unselected, .openai, .anthropic, .deepseek: false
     }
   }
   var endpointDefaultsKey: String? {
@@ -62,16 +98,29 @@ enum ButlerProvider: String, CaseIterable, Identifiable {
     case .lmStudio: "lmStudioBaseURL"
     case .lemonade: "lemonadeBaseURL"
     case .custom: "customBaseURL"
-    case .openai, .anthropic: nil
+    case .unselected, .openai, .anthropic, .deepseek: nil
     }
   }
 
   func requiresAPIKey(at baseURL: String) -> Bool {
     switch self {
-    case .openai, .anthropic: return true
+    case .unselected, .openai, .anthropic, .deepseek: return true
     case .ollama, .lmStudio, .lemonade, .custom:
       return CustomEndpoint(baseURL)?.isLoopback != true
     }
+  }
+
+  /// The daemon appends `/messages` to the base URL it receives, and Anthropic
+  /// serves its API under `/v1`; a base without it yields HTTP 404. Normalize
+  /// once here: idempotent, never doubles an existing `/v1`, other providers
+  /// pass through untouched.
+  static func normalizedBaseURL(_ baseURL: String, for provider: ButlerProvider) -> String {
+    guard provider == .anthropic else { return baseURL }
+    var value = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    while value.hasSuffix("/") { value.removeLast() }
+    guard !value.isEmpty else { return ButlerProvider.anthropic.defaultBaseURL }
+    if value.hasSuffix("/v1") || value.contains("/v1/") { return value }
+    return value + "/v1"
   }
 }
 
@@ -124,13 +173,20 @@ final class AppSettings {
   private(set) var lemonadeBaseURL: String {
     didSet { defaults.set(lemonadeBaseURL, forKey: "lemonadeBaseURL") }
   }
+  var onDeviceSpeechOnly: Bool {
+    didSet { defaults.set(onDeviceSpeechOnly, forKey: "onDeviceSpeechOnly") }
+  }
   var speakReplies: Bool {
     didSet { defaults.set(speakReplies, forKey: "speakReplies") }
   }
-  var effectiveModel: String {
-    let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? provider.defaultModel : trimmed
+  var logRetention: LogRetention {
+    didSet {
+      defaults.set(logRetention.rawValue, forKey: "logRetention")
+      AppLogger.setRetention(days: logRetention.days)
+    }
   }
+  var setupProvider: ButlerProvider { provider }
+  var effectiveModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
   var effectiveBaseURL: String { baseURL(for: provider) }
   var requiresAPIKey: Bool { provider.requiresAPIKey(at: effectiveBaseURL) }
   var onboardingCompleted: Bool {
@@ -139,15 +195,19 @@ final class AppSettings {
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    let provider = defaults.string(forKey: "provider").flatMap(ButlerProvider.init(rawValue:)) ?? .openai
+    let provider = defaults.string(forKey: "provider").flatMap(ButlerProvider.init(rawValue:)) ?? .unselected
     self.provider = provider
-    model = defaults.string(forKey: "model") ?? provider.defaultModel
+    model = defaults.string(forKey: "model") ?? ""
     customBaseURL = defaults.string(forKey: "customBaseURL") ?? ButlerProvider.custom.defaultBaseURL
     ollamaBaseURL = defaults.string(forKey: "ollamaBaseURL") ?? ButlerProvider.ollama.defaultBaseURL
     lmStudioBaseURL = defaults.string(forKey: "lmStudioBaseURL") ?? ButlerProvider.lmStudio.defaultBaseURL
     lemonadeBaseURL = defaults.string(forKey: "lemonadeBaseURL") ?? ButlerProvider.lemonade.defaultBaseURL
+    onDeviceSpeechOnly = defaults.bool(forKey: "onDeviceSpeechOnly")
     speakReplies = defaults.object(forKey: "speakReplies") as? Bool ?? false
+    logRetention = defaults.string(forKey: "logRetention").flatMap(LogRetention.init(rawValue:)) ?? .forever
     onboardingCompleted = defaults.bool(forKey: "onboardingCompleted")
+    // Apply the saved window once at launch (Keep forever is a no-op).
+    AppLogger.setRetention(days: logRetention.days)
   }
 
   func baseURL(for provider: ButlerProvider) -> String {
@@ -156,7 +216,8 @@ final class AppSettings {
     case .lmStudio: lmStudioBaseURL
     case .lemonade: lemonadeBaseURL
     case .custom: customBaseURL
-    case .openai, .anthropic: provider.defaultBaseURL
+    case .openai, .anthropic, .deepseek: provider.defaultBaseURL
+    case .unselected: ""
     }
   }
 
@@ -166,7 +227,7 @@ final class AppSettings {
     case .lmStudio: lmStudioBaseURL = value
     case .lemonade: lemonadeBaseURL = value
     case .custom: customBaseURL = value
-    case .openai, .anthropic: break
+    case .unselected, .openai, .anthropic, .deepseek: break
     }
   }
 
@@ -179,6 +240,7 @@ final class AppSettings {
   }
 
   func saveConfiguration(provider: ButlerProvider, model: String, endpoint: String, key: String) throws {
+    guard provider != .unselected else { throw SettingsError.missingProvider }
     let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
     let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
     if !key.isEmpty { AppLogger.registerSecrets(key) }
@@ -187,7 +249,7 @@ final class AppSettings {
     let saved = loadAPIKey(for: provider, endpoint: endpoint)
     guard AppLogger.scrubSecrets(model) == model, model.utf8.count <= 256,
           model.rangeOfCharacter(from: .controlCharacters) == nil else { throw SettingsError.invalidModel }
-    guard !provider.usesEditableEndpoint || !model.isEmpty else { throw SettingsError.missingModel }
+    guard !model.isEmpty else { throw SettingsError.missingModel }
     if !key.isEmpty { try saveAPIKey(key, for: provider, endpoint: endpoint) }
     else if provider.requiresAPIKey(at: endpoint), saved == nil { throw SettingsError.missingKey }
     if let parsed { setBaseURL(parsed.baseURL, for: provider) }
@@ -250,6 +312,14 @@ final class AppSettings {
     guard status == errSecSuccess || status == errSecItemNotFound else { throw SettingsError.keychain(status) }
   }
 
+  // V22: restrict the legacy plaintext key file after a successful Keychain import so
+  // the raw key is no longer world-readable by other local users or stale permissions.
+  nonisolated static func tightenLegacyKeyFile(at url: URL) -> Bool {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: url.path) else { return false }
+    return (try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)) != nil
+  }
+
   func importLegacyOpenAIKeyOnce() {
     let marker = "checkedLegacyOpenAIKey"
     guard !defaults.bool(forKey: marker) else { return }
@@ -276,7 +346,11 @@ final class AppSettings {
       guard value.hasPrefix("sk-"), value.range(of: #"^sk-[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return }
       do {
         try saveAPIKey(value, for: .openai)
-        AppLogger.logHUD("Imported an existing OpenAI key into Keychain.")
+        if Self.tightenLegacyKeyFile(at: file) {
+          AppLogger.logHUD("Imported an existing OpenAI key into Keychain and restricted the plaintext copy in ~/.config/butler/env to this user.")
+        } else {
+          AppLogger.logHUD("Imported an existing OpenAI key into Keychain. A plaintext copy remains in ~/.config/butler/env; consider deleting it.")
+        }
       } catch {
         AppLogger.logHUD("Could not import the existing OpenAI key into Keychain.")
       }
@@ -288,6 +362,7 @@ final class AppSettings {
 enum SettingsError: LocalizedError {
   case invalidKey
   case missingKey
+  case missingProvider
   case invalidEndpoint
   case invalidModel
   case missingModel
@@ -295,12 +370,13 @@ enum SettingsError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidKey: return "Enter an API key without spaces."
-    case .missingKey: return "Add an API key for this provider or endpoint."
+    case .invalidKey: return "API keys can't contain spaces or line breaks. Paste the key again."
+    case .missingKey: return "No API key saved for this provider or endpoint. Paste the key, then save."
+    case .missingProvider: return "No provider chosen. Pick a provider in Setup, then save."
     case .invalidEndpoint: return "Enter an HTTPS URL or a loopback HTTP URL without credentials, a query, or a fragment."
     case .invalidModel: return "Enter a model ID without secrets or control characters."
-    case .missingModel: return "Enter a model ID for this endpoint."
-    case .keychain(let status): return "Keychain returned error \(status)."
+    case .missingModel: return "No model chosen. Pick a model from the list, or enter a model ID."
+    case .keychain(let status): return "Keychain error \(status). Unlock Keychain Access, then try again."
     }
   }
 }

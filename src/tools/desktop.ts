@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { optionalNumber, requireString, type JsonObject } from "../core/canonical.js";
+import type { Target } from "../core/kernel.js";
 import { isButlerStatePath } from "../core/policy.js";
 import { relativeInsideWorkspace, resolveInsideWorkspace } from "../core/workspace.js";
 import { parseMousePoint, selectDesktopDriver, serializeMousePoints, type DesktopDriver, type DesktopExecContext, type FocusedElementResult, type MenuBarResult, type MouseActionData, type MousePoint, type UiTreeElement, type UiTreeResult } from "./desktop-driver.js";
@@ -27,13 +28,61 @@ async function osascriptJxa(lines: string[], args: string[], cwd: string, signal
   return result.stdout.trim();
 }
 
+/** BUTLER_AX_BIN, when non-empty, overrides the default butler-ax helper path (operator/test override); returned as-is, callers handle a missing binary. */
 function butlerAxBinary(): string | undefined {
+  const override = process.env.BUTLER_AX_BIN;
+  if (override !== undefined && override !== "") return override;
   const helperPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../macos/ButlerAX/butler-ax");
   return existsSync(helperPath) ? helperPath : undefined;
 }
 
+const nativeBinaryWarnings = new Set<string>();
+const activeBinaryLogs = new Set<string>();
+
+/** BUTLER_NATIVE, when set to an absolute existing executable path, replaces butler-ax for pointer/keyboard commands; invalid values fail closed with a one-time stderr warning. */
+function nativeBinary(): string | undefined {
+  const requested = process.env.BUTLER_NATIVE;
+  if (requested === undefined || requested === "") return undefined;
+  let reason: string | undefined;
+  if (!path.isAbsolute(requested)) reason = "not an absolute path";
+  else if (!existsSync(requested)) reason = "does not exist";
+  else {
+    try {
+      const stats = statSync(requested);
+      if (!stats.isFile()) reason = "not a regular file";
+      else if ((stats.mode & 0o111) === 0) reason = "not executable";
+    } catch {
+      reason = "not readable";
+    }
+  }
+  if (reason === undefined) return requested;
+  if (!nativeBinaryWarnings.has(requested)) {
+    nativeBinaryWarnings.add(requested);
+    process.stderr.write(`butler desktop: ignoring BUTLER_NATIVE=${requested} (${reason}); falling back to butler-ax\n`);
+  }
+  return undefined;
+}
+
+/** Availability probe for the binary path: BUTLER_NATIVE when valid, otherwise butler-ax; gates binary vs script fallbacks. */
+function axBinary(): string | undefined {
+  return nativeBinary() ?? butlerAxBinary();
+}
+
+const NATIVE_COMMANDS = new Set(["position", "move", "click", "drag", "scroll", "key", "type"]);
+
+/** Per-command binary: BUTLER_NATIVE only for pointer/keyboard commands; AX commands always use butler-ax. Logs each active binary once. */
+function binaryForCommand(command: string | undefined): string | undefined {
+  const binary = (command !== undefined && NATIVE_COMMANDS.has(command) ? nativeBinary() : undefined) ?? butlerAxBinary();
+  const key = binary ?? "butler-ax (not built)";
+  if (!activeBinaryLogs.has(key)) {
+    activeBinaryLogs.add(key);
+    process.stderr.write(`butler desktop: active binary: ${key}\n`);
+  }
+  return binary;
+}
+
 async function runButlerAx(args: string[], context: DesktopExecContext, timeoutMs = 10_000): Promise<string> {
-  const binary = butlerAxBinary();
+  const binary = binaryForCommand(args[0]);
   if (!binary) throw new Error("butler-ax binary is not built");
   const drag = args[0] === "drag";
   if (drag) context.signal?.throwIfAborted();
@@ -95,7 +144,7 @@ function parseMouseAction(output: string): MouseActionData {
 }
 
 async function runMouseAction(command: "move" | "click", x: number, y: number, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {
-  const output = butlerAxBinary()
+  const output = axBinary()
     ? await runButlerAx([command, String(x), String(y), String(durationMs)], context)
     : await osascriptJxa(MOUSE_JXA_LINES, [command, String(x), String(y), String(durationMs)], context.workspace, context.signal);
   return parseMouseAction(output);
@@ -385,6 +434,21 @@ export const desktopScrollTool: ToolDefinition = {
   },
 };
 
+const SCREENSHOT_IMAGE_CAP_BYTES = 4_194_304;
+const SCREENSHOT_LARGE_BYTES = 1_572_864;
+
+function imageMediaType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  return "image/png";
+}
+
+export function fileToBase64Image(filePath: string): { image?: { mediaType: string; data: string }; overCap: boolean } {
+  const size = statSync(filePath).size;
+  if (size > SCREENSHOT_IMAGE_CAP_BYTES) return { overCap: true };
+  return { image: { mediaType: imageMediaType(filePath), data: readFileSync(filePath).toString("base64") }, overCap: false };
+}
+
 export const desktopScreenshotTool: ToolDefinition = {
   name: "desktop.screenshot",
   description: "Capture the macOS screen into the workspace with screencapture.",
@@ -407,7 +471,17 @@ export const desktopScreenshotTool: ToolDefinition = {
     }
     mkdirSync(path.dirname(pathname), { recursive: true });
     await driver.screenshot(pathname, context);
-    return { content: `screenshot saved to ${relativeInsideWorkspace(context.workspace, pathname)}`, data: { path: relativeInsideWorkspace(context.workspace, pathname) } };
+    const relPath = relativeInsideWorkspace(context.workspace, pathname);
+    const encoded = fileToBase64Image(pathname);
+    let content = `screenshot saved to ${relPath}`;
+    if (encoded.overCap) content += " (frame exceeds 4 MB, image omitted)";
+    else if (statSync(pathname).size > SCREENSHOT_LARGE_BYTES) content += " (large frame)";
+    return {
+      content,
+      data: { path: relPath },
+      ...(encoded.image ? { image: encoded.image } : {}),
+      untrusted: true,
+    };
   },
 };
 
@@ -524,8 +598,18 @@ export const desktopPressElementTool: ToolDefinition = {
     if (!/^@e[1-9][0-9]*$/.test(ref)) throw new TypeError("ref must match @e1, @e2, ...");
     mouseDuration(args);
   },
-  risk: () => ({ tier: "T2", reason: "pressing a UI element activates the target control" }),
-  readback: (args) => `Press element ${requireString(args, "ref")}`,
+  target: (args, context) => desktopDriver().lookup(requireString(args, "ref"), context),
+  risk(args, context) {
+    const target = desktopDriver().lookup(requireString(args, "ref"), context);
+    if (target && ["password", "passcode", "cvv", "cvc"].includes(target.role.toLowerCase())) {
+      return { tier: "T3", refusal: "credentials and card security codes are never automated" };
+    }
+    return { tier: "T2", reason: target ? `press ${target.label}` : "pressing a UI element activates the target control" };
+  },
+  readback(args, context) {
+    const target = desktopDriver().lookup(requireString(args, "ref"), context);
+    return target ? `Press "${target.label}" (${target.role})` : `Press element ${requireString(args, "ref")}`;
+  },
   async execute(args, context): Promise<ToolResult> {
     const ref = requireString(args, "ref");
     const driver = desktopDriver();
@@ -644,7 +728,7 @@ export class MacDesktopDriver implements DesktopDriver {
   private lastSnapshot: { app: string; context: DesktopExecContext; elements: Map<string, UiTreeElement> } | undefined;
 
   constructor(
-    private readonly ax: MacAxRunner = { available: () => Boolean(butlerAxBinary()), run: runButlerAx },
+    private readonly ax: MacAxRunner = { available: () => Boolean(axBinary()), run: runButlerAx },
     private readonly open: MacOpenRunner = runMacOpen,
   ) {}
 
@@ -687,7 +771,7 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async typeText(text: string, context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
-    if (butlerAxBinary()) {
+    if (axBinary()) {
       await runButlerAx(["type", text], context, 15_000);
       return;
     }
@@ -706,7 +790,7 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async keyPress(key: string, modifiers: string[], context: DesktopExecContext): Promise<void> {
     this.lastSnapshot = undefined;
-    if (butlerAxBinary()) {
+    if (axBinary()) {
       await runButlerAx(["key", key, modifiers.join(",")], context, 5_000);
     } else {
       const modClause = modifiers.length > 0 ? ` using {${modifiers.map((m) => `${m} down`).join(", ")}}` : "";
@@ -725,7 +809,7 @@ export class MacDesktopDriver implements DesktopDriver {
   }
 
   async mousePosition(context: DesktopExecContext): Promise<MousePoint> {
-    const output = butlerAxBinary()
+    const output = axBinary()
       ? await runButlerAx(["position"], context, 5_000)
       : await osascriptJxa(MOUSE_JXA_LINES, ["position"], context.workspace, context.signal);
     return parseMousePoint(JSON.parse(output), "position");
@@ -767,6 +851,14 @@ export class MacDesktopDriver implements DesktopDriver {
 
   async focusedElement(context: DesktopExecContext): Promise<FocusedElementResult> {
     return JSON.parse(await runButlerAx(["focused"], context, 5_000)) as FocusedElementResult;
+  }
+
+  /** Non-consuming snapshot read for tier escalation; pressElement still consumes the snapshot. */
+  lookup(ref: string, context: DesktopExecContext): Target | undefined {
+    const snapshot = this.lastSnapshot;
+    const expected = snapshot?.elements.get(ref);
+    if (!snapshot || snapshot.context !== context || !expected) return undefined;
+    return { snapshot: snapshot.app, ref, role: expected.role, label: expected.label };
   }
 
   async pressElement(ref: string, durationMs: number, context: DesktopExecContext): Promise<MouseActionData> {

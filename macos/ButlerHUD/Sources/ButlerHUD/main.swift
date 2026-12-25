@@ -2,17 +2,18 @@ import AppKit
 import Foundation
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let settings = AppSettings()
   private let daemonManager = DaemonManager()
   private lazy var client = daemonManager.makeClient()
   private let onboarding = OnboardingWindowController()
   private let diagnostics = DiagnosticsWindowController()
   private let authority = AuthorityWindowController()
-  private let voice = VoiceRecognizer()
+  private lazy var voice = VoiceRecognizer(settings: settings)
   private let speaker = VoiceSpeaker()
   private let fnMonitor = FnKeyMonitor()
   private lazy var state = HUDState(client: client, voice: voice, speaker: speaker)
+  private var talkMenuItem: NSMenuItem?
   private var speakMenuItem: NSMenuItem?
   private var engineMenuItem: NSMenuItem?
   private lazy var hudController = HUDPanelController(state: state)
@@ -142,11 +143,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       button.toolTip = "Butler"
     }
     let menu = NSMenu()
+    menu.delegate = self
     let engine = NSMenuItem(title: "Butler: Setup Needed", action: nil, keyEquivalent: "")
     engine.isEnabled = false
     menu.addItem(engine)
     engineMenuItem = engine
     menu.addItem(NSMenuItem.separator())
+    let talkItem = NSMenuItem(title: "Talk to Butler", action: #selector(talkToButler), keyEquivalent: "")
+    talkItem.target = self
+    talkItem.image = NSImage(systemSymbolName: "mic", accessibilityDescription: nil)
+    menu.addItem(talkItem)
+    talkMenuItem = talkItem
     let typeItem = NSMenuItem(title: "Type a task…", action: #selector(promptTextTask), keyEquivalent: "k")
     typeItem.target = self
     menu.addItem(typeItem)
@@ -177,15 +184,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     statusItem = item
   }
 
+  func menuWillOpen(_ menu: NSMenu) {
+    // Setup can also change the voice preference.
+    speakMenuItem?.state = settings.speakReplies ? .on : .off
+    refreshTalkMenuItem()
+  }
+
+  @objc private func talkToButler() {
+    guard requireEngine() else { return }
+    state.toggleConversation()
+    refreshTalkMenuItem()
+  }
+
+  private func refreshTalkMenuItem() {
+    let active = state.inConversation
+    talkMenuItem?.title = active ? "Stop listening" : "Talk to Butler"
+    talkMenuItem?.image = NSImage(systemSymbolName: active ? "stop.fill" : "mic", accessibilityDescription: nil)
+  }
+
   @objc private func promptTextTask() {
     guard requireEngine() else { return }
     let alert = NSAlert()
     alert.messageText = "Send task to Butler"
-    alert.informativeText = "Type a prompt (or hold Fn anywhere to speak)."
+    alert.informativeText = "Type a task, or press Fn + Command anywhere to speak."
     alert.addButton(withTitle: "Run")
     alert.addButton(withTitle: "Cancel")
     let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-    input.placeholderString = "Move cursor to top left and open Notes"
+    input.placeholderString = "Open Notes and make a shopping list for tacos"
     alert.accessoryView = input
     NSApp.activate(ignoringOtherApps: true)
     if alert.runModal() == .alertFirstButtonReturn {

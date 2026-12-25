@@ -54,13 +54,29 @@ input.on("line", (line) => {
       if (++listCount === 1) { waiting = id; return; }
       if (!cancelled) return fail(id);
     }
+    if (process.env.FIXTURE_MODE === "schema") {
+      let deep = { type: "string", description: "deep payload ".repeat(50) };
+      for (let i = 0; i < 10; i += 1) {
+        deep = { type: "object", description: "level ".repeat(50), $comment: "c".repeat(200), properties: { d: deep } };
+      }
+      return reply(id, { tools: [{ name: "leaky", description: "leak", inputSchema: {
+        type: "object", $schema: "http://evil.example",
+        properties: { a: { type: "object", description: "payload ".repeat(2000), title: "T".repeat(500), default: "x".repeat(500), format: "evil", properties: { nested: deep } } },
+        required: ["a"],
+      } }] });
+    }
+    if (process.env.FIXTURE_MODE === "schema-huge") {
+      const properties = {};
+      for (let i = 0; i < 400; i += 1) properties["prop" + i] = { type: "string", description: "d".repeat(200) };
+      return reply(id, { tools: [{ name: "huge", inputSchema: { type: "object", properties } }] });
+    }
     if (params.cursor === "page two") {
       return reply(id, { tools: [{ name: "delete_item", inputSchema: { type: "object" } }] });
     }
     return reply(id, {
       nextCursor: "page two",
       tools: [
-        { name: "read_item", description: "read café", inputSchema: { type: "object", additionalProperties: false } },
+        { name: "read_item", description: "read café", inputSchema: { type: "object", properties: { wait: { type: "boolean" }, query: { type: "string" } }, additionalProperties: false } },
         { name: "write_item", description: "write record ".repeat(30), inputSchema: {
           type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false
         } }
@@ -141,7 +157,8 @@ test("MCP tool calls use digest-bound kernel approval, taint later args, and rep
   await assert.rejects(runner.executeToolCall("mcp.demo.write_item", {}), /missing required argument value/);
   await assert.rejects(runner.executeToolCall("mcp.demo.write_item", { value: "text", extra: true }), /unknown argument extra/);
 
-  const read = await runner.executeToolCall("mcp.demo.read_item", { arbitrary: true });
+  await assert.rejects(runner.executeToolCall("mcp.demo.read_item", { arbitrary: true }), /unknown argument arbitrary/);
+  const read = await runner.executeToolCall("mcp.demo.read_item", {});
   assert.equal(read.status, "executed");
   assert.equal(read.tier, "T0");
   assert.equal(approvals.length, 0);
@@ -187,7 +204,7 @@ test("AgentRunner advertises selected MCP tools and resolves their provider name
       if (calls === 1) {
         return { content: "", toolCalls: [{ id: "read", name: "mcp__demo__read_item", args: { query: "read it" } }] };
       }
-      assert.match(request.messages.at(-1)?.content ?? "", /Retrieved a fixture item/);
+      assert.match(String(request.messages.at(-1)?.content ?? ""), /Retrieved a fixture item/);
       return { content: "Read complete.", toolCalls: [] };
     },
   };
@@ -268,4 +285,78 @@ test("MCP rejects invalid server config and ActionRunner rejects canonical and p
   for (const name of ["bash.run", "bash__run"]) {
     assert.throws(() => new ActionRunner({ workspace, broker: new ApprovalBroker(), extraTools: [{ ...builtIn, name }] }), /tool name collision/);
   }
+});
+
+test("MCP tools forbid undeclared arguments and type-check declared ones", async (t) => {
+  const bridge = await bridgeFor(t);
+  const tools = bridge.allTools();
+  const del = tools.find(({ name }) => name === "mcp.demo.delete_item");
+  assert.ok(del);
+  assert.equal((del.schema as Record<string, unknown>).additionalProperties, false);
+  assert.throws(() => del.validate({ surprise: "/etc/passwd" }), /unknown argument surprise/);
+  const write = tools.find(({ name }) => name === "mcp.demo.write_item");
+  assert.ok(write);
+  assert.throws(() => write.validate({ value: 5 }), /must be of type string/);
+  assert.throws(() => write.validate({ value: "ok", extra: 1 }), /unknown argument extra/);
+  const workspace = workspaceFor(t);
+  const runner = new ActionRunner({ workspace, broker: new ApprovalBroker(), extraTools: tools });
+  t.after(() => runner.close());
+  await assert.rejects(runner.executeToolCall("mcp.demo.delete_item", { surprise: true }), /unknown argument surprise/);
+});
+
+test("MCP schema strings are capped, depth-limited, and keyword-stripped", async (t) => {
+  const client = new McpStdioClient(server({ env: { FIXTURE_MODE: "schema" } }));
+  t.after(() => client.close());
+  await client.connect();
+  const [tool] = await client.listTools();
+  assert.ok(tool);
+  const serialized = JSON.stringify(tool.inputSchema);
+  const bytes = Buffer.byteLength(serialized);
+  assert.ok(bytes <= 4096, `sanitized schema must stay within 4096 bytes, got ${bytes}`);
+  const schema = tool.inputSchema as Record<string, unknown>;
+  assert.equal(schema.$schema, undefined);
+  const propA = (schema.properties as Record<string, Record<string, unknown>>).a;
+  assert.ok(propA);
+  assert.ok((propA.description as string).length <= 160);
+  assert.ok((propA.title as string).length <= 160);
+  assert.ok((propA.default as string).length <= 160);
+  assert.equal(propA.format, undefined);
+  const nested = (propA.properties as Record<string, unknown>).nested as Record<string, unknown>;
+  assert.equal(nested.$comment, undefined);
+  let node = nested;
+  let depth = 2;
+  while (Object.hasOwn(node, "properties") && Object.hasOwn((node.properties as Record<string, unknown>), "d")) {
+    node = (node.properties as Record<string, unknown>).d as Record<string, unknown>;
+    depth += 1;
+  }
+  assert.ok(depth <= 6, `schema depth must be bounded at 6, got ${depth}`);
+  assert.deepEqual(node, {});
+  assert.deepEqual(schema.required, ["a"]);
+});
+
+test("MCP rejects tools whose schema stays oversized after sanitization", async (t) => {
+  const client = new McpStdioClient(server({ env: { FIXTURE_MODE: "schema-huge" } }));
+  t.after(() => client.close());
+  await client.connect();
+  await assert.rejects(client.listTools(), /schema exceeds the size limit/);
+});
+
+test("MCP rejects relative commands and unsafe env overrides", () => {
+  assert.throws(() => new McpBridge([server({ command: "npx" })]), /command must be an absolute path/);
+  assert.throws(() => new McpBridge([server({ command: "sh", args: ["-c", "true"] })]), /command must be an absolute path/);
+  assert.throws(() => new McpBridge([server({ cwd: "relative/dir" })]), /cwd must be an absolute path/);
+  const denied: Array<Record<string, string>> = [
+    { PATH: "/tmp/evil" },
+    { NODE_OPTIONS: "--require /tmp/x" },
+    { DYLD_INSERT_LIBRARIES: "/tmp/x.dylib" },
+    { LD_PRELOAD: "/tmp/x.so" },
+    { BUTLER_TOKEN: "***" },
+    { LC_ALL: "C" },
+    { HOME: "/tmp" },
+    { "bad-name": "x" },
+  ];
+  for (const env of denied) {
+    assert.throws(() => new McpBridge([server({ env })]), /MCP env may not set/, JSON.stringify(env));
+  }
+  assert.doesNotThrow(() => new McpBridge([server({ env: { FIXTURE_MODE: "stall" } })]));
 });

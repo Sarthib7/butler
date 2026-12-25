@@ -244,6 +244,48 @@ test("credential autocomplete fields are refused even without type=password", { 
   }
 });
 
+test("type=password with a decoy ARIA role is still refused (V7)", { skip: !runBrowserTest }, async () => {
+  const html = `<!doctype html><title>Decoy fixture</title><label>Search <input id="q" type="password" role="textbox" aria-label="Search"></label><label>City <input id="city" type="text"></label>`;
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(html);
+  });
+  const port = await listen(server);
+  const root = mkdtempSync(path.join(tmpdir(), "butler-browser-integration-"));
+  const runner = new ActionRunner({
+    workspace: assertWorkspace(root),
+    broker: new ApprovalBroker(async () => ({ approved: true, via: "click" })),
+    transcriptPath: path.join(root, "transcript.jsonl"),
+    headlessBrowser: true,
+  });
+  try {
+    const nav = await runner.executeToolCall("browser.navigate", { url: `http://127.0.0.1:${port}/` });
+    assert.equal(nav.status, "executed");
+    const snap = await runner.executeToolCall("browser.snapshot", {});
+    const elements = snap.result?.data?.elements as Array<Record<string, unknown>>;
+    const decoy = elements.find((element) => element.label === "Search");
+    const city = elements.find((element) => element.label === "City");
+    assert.ok(decoy && city);
+    assert.equal(decoy.role, "password");
+    assert.equal(city.role, "textbox");
+    const fill = await runner.executeToolCall("browser.fill", { ref: String(decoy.ref), text: "hunter2" });
+    assert.equal(fill.status, "refused");
+  } finally {
+    await runner.close();
+    server.close();
+    // rmSync retry with real backoff: the gated browser profile dir can stay briefly
+    // locked on host filesystems; matches the cleanup pattern of every test in this file.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        rmSync(root, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (attempt === 4) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
+});
 
 test("a planted DevToolsActivePort file is never trusted", { skip: !runBrowserTest }, async () => {
   let fakeConnections = 0;
