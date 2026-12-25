@@ -35,7 +35,7 @@ function butlerAxBinary(): string | undefined {
 const nativeBinaryWarnings = new Set<string>();
 const activeBinaryLogs = new Set<string>();
 
-/** BUTLER_NATIVE, when set to an absolute existing executable path, replaces butler-ax; invalid values fail closed with a one-time stderr warning. */
+/** BUTLER_NATIVE, when set to an absolute existing executable path, replaces butler-ax for pointer/keyboard commands; invalid values fail closed with a one-time stderr warning. */
 function nativeBinary(): string | undefined {
   const requested = process.env.BUTLER_NATIVE;
   if (requested === undefined || requested === "") return undefined;
@@ -59,9 +59,16 @@ function nativeBinary(): string | undefined {
   return undefined;
 }
 
-/** The active pointer-keyboard binary: BUTLER_NATIVE when valid, otherwise butler-ax; logs the active choice once per binary. */
+/** Availability probe for the binary path: BUTLER_NATIVE when valid, otherwise butler-ax; gates binary vs script fallbacks. */
 function axBinary(): string | undefined {
-  const binary = nativeBinary() ?? butlerAxBinary();
+  return nativeBinary() ?? butlerAxBinary();
+}
+
+const NATIVE_COMMANDS = new Set(["position", "move", "click", "drag", "scroll", "key", "type"]);
+
+/** Per-command binary: BUTLER_NATIVE only for pointer/keyboard commands; AX commands always use butler-ax. Logs each active binary once. */
+function binaryForCommand(command: string | undefined): string | undefined {
+  const binary = (command !== undefined && NATIVE_COMMANDS.has(command) ? nativeBinary() : undefined) ?? butlerAxBinary();
   const key = binary ?? "butler-ax (not built)";
   if (!activeBinaryLogs.has(key)) {
     activeBinaryLogs.add(key);
@@ -71,7 +78,7 @@ function axBinary(): string | undefined {
 }
 
 async function runButlerAx(args: string[], context: DesktopExecContext, timeoutMs = 10_000): Promise<string> {
-  const binary = axBinary();
+  const binary = binaryForCommand(args[0]);
   if (!binary) throw new Error("butler-ax binary is not built");
   const drag = args[0] === "drag";
   if (drag) context.signal?.throwIfAborted();

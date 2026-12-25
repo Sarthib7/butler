@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertWorkspace } from "../src/core/workspace.js";
 import { desktopMousePositionTool, desktopScreenshotTool, MacDesktopDriver } from "../src/tools/desktop.js";
 import { serializeMousePoints } from "../src/tools/desktop-driver.js";
@@ -120,6 +121,49 @@ function captureStderr(t: { mock: { method(object: unknown, name: string, fn: un
   return lines;
 }
 
+/** Mirrors butlerAxBinary()'s resolution from src/tools/desktop.ts so the fixture lands where the tool looks. */
+function butlerAxHelperPath(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/tools", "../../macos/ButlerAX/butler-ax");
+}
+
+function axFixtureScript(record: string): string {
+  return [
+    "#!/bin/sh",
+    `printf '%s\\n' "$@" >> ${JSON.stringify(record)}`,
+    'case "$1" in',
+    `  tree) printf '{"app":"FixtureApp","window":"Fixture Window","elements":[]}\\n' ;;`,
+    `  focused) printf '{"app":"FixtureApp","role":"AXButton","label":"OK","value":""}\\n' ;;`,
+    `  position) printf '{"x":10,"y":20}\\n' ;;`,
+    `  move|click|drag|press) printf '{"start":{"x":1,"y":2},"end":{"x":3,"y":4}}\\n' ;;`,
+    `  *) printf '{}' ;;`,
+    "esac",
+    "",
+  ].join("\n");
+}
+
+/** Installs a recording butler-ax fixture at the exact path butlerAxBinary() resolves; restores any prior file afterwards. */
+function installAxFixture(t: { after(fn: () => void): void }, dir: string): { script: string; record: string } {
+  const record = path.join(dir, "ax-argv.log");
+  const script = butlerAxHelperPath();
+  const backup = existsSync(script) ? { content: readFileSync(script), mode: statSync(script).mode } : undefined;
+  mkdirSync(path.dirname(script), { recursive: true });
+  writeFileSync(script, axFixtureScript(record));
+  chmodSync(script, 0o755);
+  t.after(() => {
+    if (backup) {
+      writeFileSync(script, backup.content);
+      chmodSync(script, backup.mode);
+    } else {
+      rmSync(script, { force: true });
+    }
+  });
+  return { script, record };
+}
+
+function argvLines(record: string): string[] {
+  return readFileSync(record, "utf8").trim().split("\n");
+}
+
 test("desktop tools spawn the BUTLER_NATIVE binary with unchanged butler-ax arguments", async (t) => {
   useDarwinPlatform(t);
   const root = mkdtempSync(path.join(tmpdir(), "butler-native-ok-"));
@@ -152,29 +196,63 @@ test("desktop tools spawn the BUTLER_NATIVE binary with unchanged butler-ax argu
   }
 });
 
-test("BUTLER_NATIVE pointing at a missing path warns and falls back to butler-ax resolution", async (t) => {
+test("AX commands spawn butler-ax even when BUTLER_NATIVE points at a valid native binary", async (t) => {
+  useDarwinPlatform(t);
+  const root = mkdtempSync(path.join(tmpdir(), "butler-ax-route-"));
+  try {
+    const workspace = assertWorkspace(root);
+    const native = writeNativeFixture(root);
+    const ax = installAxFixture(t, root);
+    process.env.BUTLER_NATIVE = native.script;
+    t.after(() => {
+      delete process.env.BUTLER_NATIVE;
+    });
+    const driver = new MacDesktopDriver();
+    const tree = await driver.uiTree(50, { workspace });
+    assert.equal(tree.app, "FixtureApp");
+    const focused = await driver.focusedElement({ workspace });
+    assert.equal(focused.role, "AXButton");
+    assert.deepEqual(argvLines(ax.record), ["tree", "50", "focused"]);
+    assert.equal(existsSync(native.record), false, "the native binary must never run AX commands");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("native commands spawn the BUTLER_NATIVE binary, not butler-ax", async (t) => {
+  useDarwinPlatform(t);
+  const root = mkdtempSync(path.join(tmpdir(), "butler-native-route-"));
+  try {
+    const workspace = assertWorkspace(root);
+    const native = writeNativeFixture(root);
+    const ax = installAxFixture(t, root);
+    process.env.BUTLER_NATIVE = native.script;
+    t.after(() => {
+      delete process.env.BUTLER_NATIVE;
+    });
+    const move = await new MacDesktopDriver().mouseMove(12, 34, 250, { workspace });
+    assert.deepEqual(move, { start: { x: 1, y: 2 }, end: { x: 3, y: 4 } });
+    assert.deepEqual(argvLines(native.record), ["move", "12", "34", "250"]);
+    assert.equal(existsSync(ax.record), false, "butler-ax must not run pointer commands when BUTLER_NATIVE is valid");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("BUTLER_NATIVE pointing at a missing path warns and never spawns for native commands", async (t) => {
   useDarwinPlatform(t);
   const root = mkdtempSync(path.join(tmpdir(), "butler-native-missing-"));
   try {
     const workspace = assertWorkspace(root);
+    const ax = installAxFixture(t, root);
     const stderr = captureStderr(t);
-    process.env.BUTLER_NATIVE = "/nonexistent/butler-native";
+    process.env.BUTLER_NATIVE = path.join(root, "missing-native");
     t.after(() => {
       delete process.env.BUTLER_NATIVE;
     });
-    let result: { data?: { x?: unknown; y?: unknown } } | undefined;
-    let failure: unknown;
-    try {
-      result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
-    } catch (error) {
-      failure = error;
-    }
-    if (result) {
-      assert.equal(typeof result.data?.x, "number");
-      assert.equal(typeof result.data?.y, "number");
-    } else {
-      assert.match(String(failure), /butler-ax/, "fallback must attempt butler-ax, not the native binary");
-    }
+    const point = await new MacDesktopDriver().mousePosition({ workspace });
+    assert.deepEqual(point, { x: 10, y: 20 }, "must fall back to butler-ax, not the missing native path");
+    assert.deepEqual(argvLines(ax.record), ["position"]);
     assert.ok(
       stderr.some((line) => line.includes("BUTLER_NATIVE") && line.includes("does not exist")),
       `expected a fallback warning, got: ${JSON.stringify(stderr)}`,
@@ -189,25 +267,46 @@ test("BUTLER_NATIVE with a relative path is rejected and never spawned", async (
   const root = mkdtempSync(path.join(tmpdir(), "butler-native-relative-"));
   try {
     const workspace = assertWorkspace(root);
-    const { script, record } = writeNativeFixture(workspace);
+    const native = writeNativeFixture(root);
+    const ax = installAxFixture(t, root);
     const stderr = captureStderr(t);
-    process.env.BUTLER_NATIVE = path.relative(process.cwd(), script);
+    process.env.BUTLER_NATIVE = path.relative(process.cwd(), native.script);
     t.after(() => {
       delete process.env.BUTLER_NATIVE;
     });
-    let result: { data?: { x?: unknown } } | undefined;
-    let failure: unknown;
-    try {
-      result = await desktopMousePositionTool.execute({}, screenshotContext(workspace));
-    } catch (error) {
-      failure = error;
-    }
-    if (result) assert.equal(typeof result.data?.x, "number");
-    else assert.match(String(failure), /butler-ax/, "fallback must attempt butler-ax, not the native binary");
-    assert.equal(existsSync(record), false);
+    const point = await new MacDesktopDriver().mousePosition({ workspace });
+    assert.deepEqual(point, { x: 10, y: 20 }, "must fall back to butler-ax, not the relative native path");
+    assert.deepEqual(argvLines(ax.record), ["position"]);
+    assert.equal(existsSync(native.record), false, "the relative native path must never be spawned");
     assert.ok(
       stderr.some((line) => line.includes("BUTLER_NATIVE") && line.includes("not an absolute path")),
       `expected a relative-path warning, got: ${JSON.stringify(stderr)}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("BUTLER_NATIVE pointing at a non-executable file is rejected and never spawned", async (t) => {
+  useDarwinPlatform(t);
+  const root = mkdtempSync(path.join(tmpdir(), "butler-native-noexec-"));
+  try {
+    const workspace = assertWorkspace(root);
+    const native = writeNativeFixture(root);
+    chmodSync(native.script, 0o644);
+    const ax = installAxFixture(t, root);
+    const stderr = captureStderr(t);
+    process.env.BUTLER_NATIVE = native.script;
+    t.after(() => {
+      delete process.env.BUTLER_NATIVE;
+    });
+    const point = await new MacDesktopDriver().mousePosition({ workspace });
+    assert.deepEqual(point, { x: 10, y: 20 }, "must fall back to butler-ax, not the non-executable native file");
+    assert.deepEqual(argvLines(ax.record), ["position"]);
+    assert.equal(existsSync(native.record), false, "the non-executable native file must never be spawned");
+    assert.ok(
+      stderr.some((line) => line.includes("BUTLER_NATIVE") && line.includes("not executable")),
+      `expected a non-executable warning, got: ${JSON.stringify(stderr)}`,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
