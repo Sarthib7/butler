@@ -4,9 +4,11 @@ import QuartzCore
 import SwiftUI
 
 enum HUDIslandLayout {
-  static let panelWidth: CGFloat = 420
-  static let minHeight: CGFloat = 48
-  static let maxHeight: CGFloat = 200
+  static let panelWidth: CGFloat = 260
+  static let horizontalPadding: CGFloat = 12
+  static let minHeight: CGFloat = 36
+  static let maxHeight: CGFloat = 44
+  static let approvalMaxHeight: CGFloat = 200
   static let notchGap: CGFloat = 6
   static let menuBarGap: CGFloat = 16
 
@@ -14,8 +16,9 @@ enum HUDIslandLayout {
     safeAreaTop > 0 || hasAuxiliaryAreas
   }
 
-  static func clampedHeight(_ fittingHeight: CGFloat) -> CGFloat {
-    min(maxHeight, max(minHeight, fittingHeight))
+  static func clampedHeight(_ fittingHeight: CGFloat, approval: Bool = false) -> CGFloat {
+    let cap = approval ? approvalMaxHeight : maxHeight
+    return min(cap, max(minHeight, fittingHeight))
   }
 
   static func frame(
@@ -35,7 +38,9 @@ enum HUDIslandLayout {
 }
 
 enum HUDTranscriptTail {
-  static let lineLimit = 3
+  static let lineLimit = 1
+  static let tailHeight: CGFloat = 12
+  static let fontSize: CGFloat = 10
 
   static func tail(_ text: String, limit: Int = lineLimit) -> String {
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -70,11 +75,14 @@ final class DotScopeHistory {
 struct DotScopeView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let level: Float
-  @State private var history = DotScopeHistory(capacity: 32)
+  @State private var history = DotScopeHistory(capacity: Self.columns)
 
-  private static let columns = 32
-  private static let rows = 5
-  private static let spacing: CGFloat = 3
+  static let columns = 20
+  static let rows = 3
+  static let spacing: CGFloat = 2.5
+  static var scopeSize: CGSize {
+    CGSize(width: CGFloat(columns) * spacing, height: CGFloat(rows) * spacing)
+  }
 
   var body: some View {
     Canvas { context, _ in
@@ -89,7 +97,7 @@ struct DotScopeView: View {
           let lit = distance <= spread + 0.001
           let intensity = lit ? 1 - distance / (spread + 1) : 0
           let opacity = lit ? 0.35 + 0.65 * intensity : 0.10
-          let radius = 0.9 + 0.5 * intensity
+          let radius = 0.7 + 0.4 * intensity
           let x = Self.spacing / 2 + CGFloat(column) * Self.spacing
           let y = Self.spacing / 2 + CGFloat(row) * Self.spacing
           let dot = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
@@ -97,7 +105,7 @@ struct DotScopeView: View {
         }
       }
     }
-    .frame(width: CGFloat(Self.columns) * Self.spacing, height: CGFloat(Self.rows) * Self.spacing)
+    .frame(width: Self.scopeSize.width, height: Self.scopeSize.height)
     .onChange(of: level) { _, newLevel in history.push(newLevel) }
     .onAppear { history.push(level) }
     .accessibilityHidden(true)
@@ -111,12 +119,14 @@ private struct TranscriptTailView: View {
     ScrollViewReader { proxy in
       ScrollView(.vertical, showsIndicators: false) {
         Text(text.isEmpty ? "Listening…" : HUDTranscriptTail.tail(text))
-          .font(.system(size: 12.5, weight: .medium))
+          .font(.system(size: HUDTranscriptTail.fontSize, weight: .medium))
           .foregroundStyle(.white.opacity(0.92))
+          .lineLimit(1)
+          .truncationMode(.tail)
           .frame(maxWidth: .infinity, alignment: .leading)
           .id("transcript-tail")
       }
-      .frame(height: 34)
+      .frame(height: HUDTranscriptTail.tailHeight)
       .onChange(of: text) { _, _ in proxy.scrollTo("transcript-tail", anchor: .bottom) }
       .onAppear { proxy.scrollTo("transcript-tail", anchor: .bottom) }
     }
@@ -155,9 +165,9 @@ struct HUDPillView: View {
       state.takeOver()
     } label: {
       Text("Take over · Esc")
-        .font(.system(size: 11.5, weight: .medium))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .font(.system(size: 10.5, weight: .medium))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2.5)
         .background(Color.white.opacity(0.08), in: Capsule())
         .overlay { Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75) }
         .contentShape(Capsule())
@@ -178,8 +188,8 @@ struct HUDPillView: View {
 
       case .listening, .working:
         let listening = state.phase == .listening
-        VStack(alignment: .leading, spacing: 6) {
-          HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
             if listening {
               DotScopeView(level: state.audioLevel)
             } else {
@@ -204,7 +214,7 @@ struct HUDPillView: View {
             TranscriptTailView(text: state.transcript)
           }
         }
-        .frame(width: 388, alignment: .leading)
+        .frame(width: HUDIslandLayout.panelWidth - 2 * HUDIslandLayout.horizontalPadding, alignment: .leading)
 
       case .approval:
         if let approval = state.pendingApproval {
@@ -212,7 +222,7 @@ struct HUDPillView: View {
           let typed = state.t3Confirmation.trimmingCharacters(in: .whitespacesAndNewlines)
           let canApprove = approval.tier != "T3" || (typed.count >= 8 && approval.digest.hasPrefix(typed))
           VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
+            HStack(spacing: 5) {
               ButlerBowtieMark(width: 15)
               Text(approval.tier)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -275,7 +285,7 @@ struct HUDPillView: View {
               .background(Color.white.opacity(0.09), in: Capsule())
             }
           }
-          .frame(width: 384, alignment: .leading)
+          .frame(width: HUDIslandLayout.panelWidth - 2 * HUDIslandLayout.horizontalPadding, alignment: .leading)
         }
 
       case .done(let message):
@@ -285,9 +295,9 @@ struct HUDPillView: View {
             .fill(ButlerGlass.emerald)
             .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.95))
-            .lineLimit(3)
+            .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(message)
           Button {
@@ -308,9 +318,9 @@ struct HUDPillView: View {
             .fill(ButlerGlass.amber)
             .frame(width: 6, height: 6)
           Text(message)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
-            .lineLimit(3)
+            .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
           Button {
             state.dismiss()
@@ -324,8 +334,8 @@ struct HUDPillView: View {
         }
       }
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, state.phase == .approval ? 14 : 10)
+    .padding(.horizontal, HUDIslandLayout.horizontalPadding)
+    .padding(.vertical, state.phase == .approval ? 14 : 4)
     .background {
       glassShape
         .fill(
@@ -357,13 +367,15 @@ struct HUDPillView: View {
 
 @MainActor
 final class HUDPanelController {
+  private let state: HUDState
   private let panel: NSPanel
   private let hostingView: NSHostingView<HUDPillView>
 
   init(state: HUDState) {
+    self.state = state
     hostingView = NSHostingView(rootView: HUDPillView(state: state))
     panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 420, height: 64),
+      contentRect: NSRect(x: 0, y: 0, width: HUDIslandLayout.panelWidth, height: HUDIslandLayout.minHeight),
       styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
       defer: false
@@ -379,7 +391,7 @@ final class HUDPanelController {
 
   func setVisible(_ visible: Bool) {
     if visible {
-      let height = HUDIslandLayout.clampedHeight(hostingView.fittingSize.height)
+      let height = HUDIslandLayout.clampedHeight(hostingView.fittingSize.height, approval: state.phase == .approval)
       reposition(size: NSSize(width: HUDIslandLayout.panelWidth, height: height))
       if !panel.isVisible { panel.orderFrontRegardless() }
     } else if panel.isVisible {
