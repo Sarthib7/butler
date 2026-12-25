@@ -97,6 +97,16 @@ struct CursorVisibilityTracker: Equatable {
     }
     holdsHide = false
   }
+
+  /// A predecessor killed mid-hide can leave the system cursor hidden, and
+  /// this process starts with a clean ledger so its own tracker cannot know
+  /// about that stale hide. Drain unconditionally at launch; the count clamps
+  /// at zero, so the extra shows are harmless.
+  static func drainAtLaunch(show: () -> Bool) {
+    for _ in 0..<drainLimit {
+      _ = show()
+    }
+  }
 }
 
 enum CursorChipPlacement: Equatable {
@@ -452,6 +462,8 @@ final class CursorBadgeController {
     panel.level = .screenSaver
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     panel.contentView = pointer
+    // Heal a stale hide a crashed predecessor may have left behind.
+    CursorVisibilityTracker.drainAtLaunch { CGDisplayShowCursor(CGMainDisplayID()) == .success }
     screenObserver = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
       .receive(on: RunLoop.main)
       .sink { [weak self] _ in
