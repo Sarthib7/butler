@@ -1,0 +1,131 @@
+/// Narrow CoreGraphics / IOKit bindings for the input-posting half of `butler-ax`'s protocol.
+///
+/// Every signature here is copied from the macOS SDK headers
+/// (`CoreGraphics/CGEvent.h`, `CGRemoteOperation.h`, `CGDirectDisplay.h`, `IOKit/hidsystem/*`) for
+/// the `butler-ax` subcommands that need nothing but event posting: `position`, `move`, `click`,
+/// `drag`, `scroll`, `key`, `type`. `source` arguments are always `NULL`, so they cross as a raw
+/// `u64` word (a `CGEventSourceRef`) rather than a nullable handle — passing `0` needs no
+/// `Option` and cannot trip the nil-handle trap.
+///
+/// The Accessibility-UI calls (`AXIsProcessTrusted`, `AXUIElement*`, `NSWorkspace`) are absent:
+/// no subcommand in this slice gates on them, so the next slice adds its own bindings and the
+/// `ApplicationServices` link with them.
+namespace butler_native
+
+/// A 2D point matching C `CGPoint`; `CGFloat` is `f64` on 64-bit Darwin.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A 2D size matching C `CGSize` (16 bytes).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// A 2D rectangle matching C `CGRect` (32 bytes).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct CgRect {
+    pub origin: CgPoint,
+    pub size: CgSize,
+}
+
+/// `CGEventRef` (`struct __CGEvent *`). Creation returns `Option<CgEvent>` because every
+/// `CGEventCreate*` can hand back `NULL`; a value that exists is always non-null.
+@repr(transparent) @derive(Copy)
+pub struct CgEvent {
+    priv raw: u64
+}
+
+/// `struct pollfd` (8 bytes: `int`, `short`, `short`), for the drag cancel-on-EOF check.
+@repr(C) @derive(Copy)
+pub struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16
+}
+
+/// `CGEventType` values (`IOKit/hidsystem/IOLLEvent.h`).
+pub const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1
+pub const CG_EVENT_LEFT_MOUSE_UP: u32 = 2
+pub const CG_EVENT_MOUSE_MOVED: u32 = 5
+pub const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6
+
+/// `CGEventField` values for the movement deltas `butler-ax` stamps on every posted motion event.
+pub const CG_FIELD_MOUSE_DELTA_X: u32 = 4
+pub const CG_FIELD_MOUSE_DELTA_Y: u32 = 5
+
+/// `CGEventTapLocation.kCGHIDEventTap`, and `CGMouseButton.kCGMouseButtonLeft`.
+pub const CG_TAP_HID: u32 = 0
+pub const CG_BUTTON_LEFT: u32 = 0
+
+/// `CGScrollEventUnit.kCGScrollEventUnitPixel` — `butler-ax` scrolls by pixels, never lines.
+pub const CG_SCROLL_UNIT_PIXEL: u32 = 0
+
+/// `CGEventFlags` masks, from `NX_*MASK` in `IOLLEvent.h`.
+pub const CG_FLAG_SHIFT: u64 = 0x00020000
+pub const CG_FLAG_CONTROL: u64 = 0x00040000
+pub const CG_FLAG_ALTERNATE: u64 = 0x00080000
+pub const CG_FLAG_COMMAND: u64 = 0x00100000
+
+/// `CGError.kCGErrorSuccess`.
+pub const CG_ERROR_SUCCESS: i32 = 0
+
+/// `IOHIDRequestType.kIOHIDRequestTypePostEvent` and `IOHIDAccessType.kIOHIDAccessTypeGranted`.
+/// Both are plain C enums of small non-negative cases, so they cross as 32-bit words.
+pub const IOHID_REQUEST_POST_EVENT: u32 = 0
+pub const IOHID_ACCESS_GRANTED: u32 = 0
+
+/// `std.sys.Stdio`'s stdin descriptor, for the drag cancel poll.
+pub const FD_STDIN: i32 = 0
+
+/// The event-posting and cursor-warping calls. `blood check` refuses a symbol missing from
+/// `Package.ffi.symbols`.
+pub extern service Cg {
+    /// `CGEventCreate(NULL)` — the read-only event whose location is the current cursor.
+    fn create_event(source: u64) -> Option<CgEvent> = "CGEventCreate"
+    /// `CGEventCreateMouseEvent(source, mouseType, mouseCursorPosition, mouseButton)`.
+    fn create_mouse_event(source: u64, mouse_type: u32, move at: CgPoint, button: u32) -> Option<CgEvent> = "CGEventCreateMouseEvent"
+    /// `CGEventCreateKeyboardEvent(source, virtualKey, keyDown)`.
+    fn create_keyboard_event(source: u64, virtual_key: u16, key_down: bool) -> Option<CgEvent> = "CGEventCreateKeyboardEvent"
+    /// `CGEventCreateScrollWheelEvent2(source, units, wheelCount, wheel1, wheel2, wheel3)`.
+    fn create_scroll_event(source: u64, units: u32, wheel_count: u32, wheel1: i32, wheel2: i32, wheel3: i32) -> Option<CgEvent> = "CGEventCreateScrollWheelEvent2"
+    /// `CGEventPost(tap, event)`.
+    fn post(tap: u32, event: CgEvent) = "CGEventPost"
+    /// `CGEventGetLocation(event)`.
+    fn event_location(event: CgEvent) -> CgPoint = "CGEventGetLocation"
+    /// `CGEventSetLocation(event, location)`.
+    fn set_location(event: CgEvent, move at: CgPoint) = "CGEventSetLocation"
+    /// `CGEventSetFlags(event, flags)`.
+    fn set_flags(event: CgEvent, flags: u64) = "CGEventSetFlags"
+    /// `CGEventSetIntegerValueField(event, field, value)`.
+    fn set_integer_field(event: CgEvent, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    /// `CGEventKeyboardSetUnicodeString(event, stringLength, unicodeString)` — text injection for
+    /// `type` (Swift spells the same call `keyboardSetUnicodeString`).
+    fn set_unicode_string(event: CgEvent, length: i64, @ptr units: [u16]) = "CGEventKeyboardSetUnicodeString"
+    /// `CGWarpMouseCursorPosition(newCursorPosition)`, returning `CGError`.
+    fn warp_cursor(move at: CgPoint) -> i32 = "CGWarpMouseCursorPosition"
+    /// `CGGetActiveDisplayList(maxDisplays, activeDisplays, outCount)`, returning `CGError`.
+    /// `ids` is a flat pointer (`@ptr`), so it crosses as a bare address and the C argument order
+    /// stays `maxDisplays, activeDisplays, outCount` — the buffer size `max` keeps the first slot
+    /// and the number of filled entries comes back through `out_count`.
+    fn active_display_list(max: u32, @ptr mut ids: [u32], mut out_count: u32) -> i32 = "CGGetActiveDisplayList"
+    /// `CGDisplayBounds(display)`.
+    fn display_bounds(display: u32) -> CgRect = "CGDisplayBounds"
+    /// `CFRelease(event)` — the posted events are owned, and a resident binary must not leak them.
+    fn release(event: CgEvent) = "CFRelease"
+}
+
+/// `IOHIDCheckAccess` is how `butler-ax` detects the missing Accessibility grant before it posts
+/// anything; `IOKit.framework` exports it.
+pub extern service HidSys {
+    fn check_access(request_type: u32) -> u32 = "IOHIDCheckAccess"
+}
+
+/// The one POSIX call this slice needs: `poll` on stdin, for `butler-ax`'s drag cancel-on-EOF.
+pub extern service SysSys {
+    fn poll(@ptr mut fds: [PollFd], nfds: u32, timeout_ms: i32) -> i32 = "poll"
+}

@@ -1,0 +1,400 @@
+/// `butler-ax`'s wire protocol: the subcommand names, their argument validation, the JSON shapes on
+/// stdout, the stderr message plus exit 1 on failure, and the stdin JSON-line form of the same
+/// dispatch. Every validator here is pure so it can be tested without touching the WindowServer.
+namespace butler_native
+
+/// `butler-ax`'s usage strings, kept verbatim: the daemon surfaces stderr to the model, so a switch
+/// of binaries must not change the text.
+pub const USAGE_MOVE: str = "usage: butler-ax move <x> <y> <durationMs>"
+pub const USAGE_CLICK: str = "usage: butler-ax click <x> <y> <durationMs>"
+pub const USAGE_DRAG: str = "usage: butler-ax drag <x1,y1;x2,y2;...> [durationMs]"
+pub const USAGE_SCROLL: str = "usage: butler-ax scroll <dx> <dy> (integer deltas from -2000 to 2000; at least one nonzero)"
+pub const USAGE_KEY: str = "usage: butler-ax key <key> [modifiersCsv]"
+pub const USAGE_TYPE: str = "usage: butler-ax type <text>"
+/// An unusable stdin line.
+pub const MSG_NO_COMMAND: str = "no command: pass arguments or one JSON line on stdin"
+/// A JSON line that is not an object with a string `cmd`.
+pub const MSG_BAD_COMMAND: str = "invalid JSON command line"
+/// A `butler-ax` subcommand whose bindings are the Accessibility slice, not this one.
+pub const MSG_AX_SLICE: str = "butler-native: this command needs the Accessibility slice; run butler-ax for it"
+
+/// `butler-ax`'s `PointOut` — also `position`'s whole answer.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct PointOut {
+    pub x: f64
+    pub y: f64
+}
+
+/// `butler-ax`'s `MouseActionOut`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MouseActionOut {
+    pub start: PointOut
+    pub end: PointOut
+    pub method: str
+}
+
+/// `butler-ax`'s `ScrollOut`: `{"ok":true,"dx":..,"dy":..}`.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct ScrollOut {
+    pub ok: bool
+    pub dx: i32
+    pub dy: i32
+}
+
+/// `butler-ax`'s `{"ok":true}` answer for `key` and `type`.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct OkOut {
+    pub ok: bool
+}
+
+/// A `CgPoint` as it goes out in JSON.
+pub fn point_out(move at: CgPoint) -> PointOut {
+    PointOut { x: at.x, y: at.y }
+}
+
+/// The `{start, end, method}` answer for a pointer action.
+pub fn mouse_action(move method: str, trace: MoveTrace) -> str {
+    std.json.encode(MouseActionOut {
+        start: point_out(trace.start),
+        end: point_out(trace.end),
+        method,
+    })
+}
+
+/// `std.num.parse_f64` as an `Option`, since every caller turns a bad number into the same usage
+/// error.
+priv fn f64_or_none(raw: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// `std.num.parse_i64` as an `Option`, folding overflow in with `Int(_:)` returning nil.
+priv fn i64_or_none(raw: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(raw)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// `butler-ax`'s `move`/`click` guard: `<x> <y> <durationMs>`, at least three arguments. The
+/// duration is parsed and then dropped — `butler-ax` scales motion by distance, never by this value.
+pub fn parse_pointer_args(args: [str]) -> Option<CgPoint> {
+    if args.len() < 3 { return Option.None }
+    let x = f64_or_none(args[0])
+    let y = f64_or_none(args[1])
+    let duration = i64_or_none(args[2])
+    let .Some(px) = x else { return Option.None }
+    let .Some(py) = y else { return Option.None }
+    let .Some(_) = duration else { return Option.None }
+    Option.Some(CgPoint { x: px, y: py })
+}
+
+/// `butler-ax`'s `dragPoints(_:)` minus the display test: 2 to 64 `x,y` pairs, all finite. The
+/// caller checks each point against the displays afterwards, in the same order and with the same
+/// messages.
+pub fn parse_drag_points(raw: str) -> Vec<CgPoint> fails { Refused } {
+    let pairs = raw.split(";")
+    if pairs.len() < 2 || pairs.len() > 64 {
+        fail Refused { message: "drag requires 2 to 64 points" }
+    }
+    let points = Vec.new<CgPoint>()
+    for pair in pairs {
+        let parts = pair.split(",")
+        if parts.len() != 2 {
+            fail Refused { message: "drag points require finite x,y coordinates" }
+        }
+        let x = f64_or_none(parts[0])
+        let y = f64_or_none(parts[1])
+        let .Some(px) = x else { fail Refused { message: "drag points require finite x,y coordinates" } }
+        let .Some(py) = y else { fail Refused { message: "drag points require finite x,y coordinates" } }
+        if !px.is_finite() || !py.is_finite() {
+            fail Refused { message: "drag points require finite x,y coordinates" }
+        }
+        points.push(CgPoint { x: px, y: py })
+    }
+    points
+}
+
+/// The display half of `dragPoints`: `butler-ax` fails on the first point off-screen.
+pub fn require_points_on_display(points: [CgPoint]) needs { Cg } fails { Refused } {
+    for at in points {
+        if !inside_active_display(at) {
+            fail Refused { message: "drag point is outside the active displays" }
+        }
+    }
+}
+
+/// `butler-ax`'s `scroll` guard: exactly two integer deltas in `-2000...2000`, at least one nonzero.
+/// Returning `ScrollOut` is the point — the validated values are what goes back out as JSON.
+pub fn parse_scroll_args(args: [str]) -> ScrollOut fails { Refused } {
+    if args.len() != 2 { fail Refused { message: USAGE_SCROLL } }
+    let dx = i64_or_none(args[0])
+    let dy = i64_or_none(args[1])
+    let .Some(ix) = dx else { fail Refused { message: USAGE_SCROLL } }
+    let .Some(iy) = dy else { fail Refused { message: USAGE_SCROLL } }
+    if ix < -2000 || ix > 2000 || iy < -2000 || iy > 2000 || (ix == 0 && iy == 0) {
+        fail Refused { message: USAGE_SCROLL }
+    }
+    ScrollOut { ok: true, dx: ix.to_i32(), dy: iy.to_i32() }
+}
+
+/// `butler-ax`'s `keyMap`, in the same two tables so a lookup is one pass of cheap comparisons.
+priv const KEY_NAMES: [str; 45] = [
+    "a", "s", "d", "f", "h", "g", "z", "x", "c", "v", "b", "q", "w", "e", "r", "y", "t", "1", "2",
+    "3", "4", "6", "5", "9", "7", "8", "0", "o", "u", "i", "p", "enter", "l", "j", "k", "n", "m",
+    "tab", "space", "delete", "escape", "left", "right", "down", "up",
+]
+priv const KEY_CODES: [u16; 45] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 28,
+    29, 31, 32, 34, 35, 36, 37, 38, 40, 45, 46, 48, 49, 51, 53, 123, 124, 125, 126,
+]
+
+/// `butler-ax`'s `keyMap[keyName]`, after the caller lowercased the name.
+pub fn key_code(name: str) -> Option<u16> {
+    for index in 0..KEY_NAMES.len() {
+        if KEY_NAMES[index] == name { return Option.Some(KEY_CODES[index]) }
+    }
+    Option.None
+}
+
+/// `butler-ax`'s modifier loop: `command`/`cmd`, `control`/`ctrl`, `option`/`alt`, `shift`, comma
+/// separated. An empty string means no modifiers, as in `butler-ax`.
+pub fn parse_modifiers(csv: str) -> u64 fails { Refused } {
+    if csv.is_empty() { return 0 }
+    let flags: u64 = 0
+    for name in csv.split(",") {
+        if name == "command" || name == "cmd" {
+            flags = flags | CG_FLAG_COMMAND
+        } else if name == "control" || name == "ctrl" {
+            flags = flags | CG_FLAG_CONTROL
+        } else if name == "option" || name == "alt" {
+            flags = flags | CG_FLAG_ALTERNATE
+        } else if name == "shift" {
+            flags = flags | CG_FLAG_SHIFT
+        } else {
+            fail Refused { message: "unsupported modifier: $name" }
+        }
+    }
+    flags
+}
+
+/// A `key` request, once validated: the virtual key and the flag mask to stamp on both events.
+@derive(std.Eq, std.Show, Copy)
+pub struct KeyStroke {
+    pub code: u16
+    pub flags: u64
+}
+
+/// `butler-ax`'s `key` guards, in its order: name first, then modifiers.
+pub fn parse_key_args(args: [str]) -> KeyStroke fails { Refused } {
+    if args.len() < 1 { fail Refused { message: USAGE_KEY } }
+    let name = args[0].lower()
+    let code = key_code(name)
+    let .Some(found) = code else { fail Refused { message: "unsupported key: $name" } }
+    let modifiers = if args.len() >= 2 { args[1].lower() } else { "" }
+    KeyStroke { code: found, flags: parse_modifiers(modifiers)? }
+}
+
+/// One argv form, in `butler-ax`'s order: name, then the subcommand's own guards and gates.
+pub fn dispatch(args: [str]) -> str needs { Cg, HidSys, std.sys.Clock, std.sys.Env, SysSys } fails { Refused } {
+    if args.is_empty() { fail Refused { message: MSG_NO_COMMAND } }
+    let cmd = args[0]
+    let rest = args[1..args.len()]
+    if cmd == "position" {
+        std.json.encode(point_out(cursor_position()?))
+    } else if cmd == "move" {
+        let target = parse_pointer_args(rest)
+        let .Some(at) = target else { fail Refused { message: USAGE_MOVE } }
+        mouse_action("move", smooth_move(at)?)
+    } else if cmd == "click" {
+        let target = parse_pointer_args(rest)
+        let .Some(at) = target else { fail Refused { message: USAGE_CLICK } }
+        mouse_action("click", click_at(at)?)
+    } else if cmd == "drag" {
+        if rest.len() < 1 || rest.len() > 2 { fail Refused { message: USAGE_DRAG } }
+        let duration = if rest.len() == 2 {
+            let parsed = i64_or_none(rest[1])
+            let .Some(ms) = parsed else { fail Refused { message: USAGE_DRAG } }
+            ms
+        } else {
+            400
+        }
+        require_post_access()?
+        let points = parse_drag_points(rest[0])?
+        require_points_on_display(points.view_of())?
+        mouse_action("drag", drag_along(points, duration)?)
+    } else if cmd == "scroll" {
+        require_post_access()?
+        let deltas = parse_scroll_args(rest)?
+        post_scroll(deltas.dx, deltas.dy)?
+        std.json.encode(deltas)
+    } else if cmd == "key" {
+        if rest.len() < 1 { fail Refused { message: USAGE_KEY } }
+        require_post_access()?
+        let stroke = parse_key_args(rest)?
+        press_key(stroke.code, stroke.flags)?
+        std.json.encode(OkOut { ok: true })
+    } else if cmd == "type" {
+        if rest.len() < 1 { fail Refused { message: USAGE_TYPE } }
+        require_post_access()?
+        type_text(rest[0])?
+        std.json.encode(OkOut { ok: true })
+    } else if unported_command(cmd) || i64_or_none(cmd).is_some() {
+        // A bare integer is `tree <maxItems>` in `butler-ax`.
+        fail Refused { message: MSG_AX_SLICE }
+    } else {
+        fail Refused { message: "unknown butler-ax command: $cmd" }
+    }
+}
+
+/// The `butler-ax` subcommands that read the Accessibility tree rather than posting events. This
+/// slice does not bind `AXUIElement*`, so they name the next slice instead of answering half-right.
+pub fn unported_command(cmd: str) -> bool {
+    cmd == "tree" || cmd == "focused" || cmd == "menus" || cmd == "menu-press" ||
+    cmd == "ensure-window" || cmd == "press"
+}
+
+/// The fields one `cmd` may carry, in the argv order each subcommand expects.
+pub fn command_to_argv(move cmd: str, mut cursor: std.json.Cursor) -> Vec<str> fails { Refused } {
+    let argv = Vec.new<str>()
+    argv.push(cmd.clone())
+    if cmd == "position" {
+        return argv
+    } else if cmd == "move" || cmd == "click" {
+        argv.push(number_text(mut cursor, "x")?)
+        argv.push(number_text(mut cursor, "y")?)
+        argv.push(number_text_or(mut cursor, "durationMs", "250")?)
+    } else if cmd == "drag" {
+        argv.push(text_field(mut cursor, "points")?)
+        argv.push(number_text_or(mut cursor, "durationMs", "400")?)
+    } else if cmd == "scroll" {
+        argv.push(number_text(mut cursor, "dx")?)
+        argv.push(number_text(mut cursor, "dy")?)
+    } else if cmd == "key" {
+        argv.push(text_field(mut cursor, "key")?)
+        argv.push(text_field_or(mut cursor, "modifiers", "")?)
+    } else if cmd == "type" {
+        argv.push(text_field(mut cursor, "text")?)
+    } else if !unported_command(cmd) && i64_or_none(cmd).is_none() {
+        // Let `dispatch` produce `butler-ax`'s own unknown-command message.
+        return argv
+    }
+    argv
+}
+
+/// A required string field.
+priv fn text_field(mut cursor: std.json.Cursor, key: str) -> str fails { Refused } {
+    let present: Option<std.json.Cursor> = try { Option.Some(cursor.field(key)?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(found) = present else { fail Refused { message: MSG_BAD_COMMAND } }
+    let read: Option<str> = try { Option.Some(found.as_str()?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(text) = read else { fail Refused { message: MSG_BAD_COMMAND } }
+    text
+}
+
+/// An optional string field, with `fallback` when the key is absent.
+priv fn text_field_or(mut cursor: std.json.Cursor, key: str, fallback: str) -> str fails { Refused } {
+    let present: Option<std.json.Cursor> = try { cursor.opt_field(key)? } catch { std.json.Bad { .. } => Option.None }
+    let .Some(found) = present else { return fallback.clone() }
+    let read: Option<str> = try { Option.Some(found.as_str()?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(text) = read else { fail Refused { message: MSG_BAD_COMMAND } }
+    text
+}
+
+/// A JSON number as `butler-ax`'s argv would have written it: whole values keep no fraction, so the
+/// `Int(args[3])` and `Int32(args[1])` guards still read them. `1e15` is the point past which a
+/// `f64` stops being exact and past which integer text is skipped.
+priv fn number_text_at(number: f64) -> str {
+    if number == number.floor() && number.abs() < 1e15 {
+        let whole: i64 = number.to_i64()
+        "$whole"
+    } else {
+        "$number"
+    }
+}
+
+/// A required number field, rendered as text so one validator serves argv and JSON alike.
+priv fn number_text(mut cursor: std.json.Cursor, key: str) -> str fails { Refused } {
+    let present: Option<std.json.Cursor> = try { Option.Some(cursor.field(key)?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(found) = present else { fail Refused { message: MSG_BAD_COMMAND } }
+    let read: Option<f64> = try { Option.Some(found.as_f64()?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(number) = read else { fail Refused { message: MSG_BAD_COMMAND } }
+    number_text_at(number)
+}
+
+/// An optional number field with a default.
+priv fn number_text_or(mut cursor: std.json.Cursor, key: str, fallback: str) -> str fails { Refused } {
+    let present: Option<std.json.Cursor> = try { cursor.opt_field(key)? } catch { std.json.Bad { .. } => Option.None }
+    let .Some(found) = present else { return fallback.clone() }
+    let read: Option<f64> = try { Option.Some(found.as_f64()?) } catch { std.json.Bad { .. } => Option.None }
+    let .Some(number) = read else { fail Refused { message: MSG_BAD_COMMAND } }
+    number_text_at(number)
+}
+
+/// Reads one JSON command line from stdin and answers it: `{"cmd":"move","x":420.5,"y":310.25}`.
+/// The daemon passes argv, so this is the headless and hand-testable form, and it skips shell quoting
+/// for text with quotes in it. One line, one answer, then the process exits — reading the next line is
+/// the resident loop that carries the `butler-ax` per-spawn cost away.
+pub fn stdin_command() -> str needs { Cg, HidSys, std.sys.Stdio, std.sys.Clock, std.sys.Env, SysSys } fails { Refused } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if has_newline(buf.view_of()) { break }
+        let read = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => break }
+        if read == 0 { break }
+    }
+    let text = try { buf.to_str()? } catch { std.Malformed { .. } => fail Refused { message: MSG_BAD_COMMAND } }
+    let line = first_line(text)
+    if line.trim().is_empty() { fail Refused { message: MSG_NO_COMMAND } }
+    let cursor = std.json.Cursor.new(line)
+    let cmd = text_field(mut cursor, "cmd")?
+    let argv = command_to_argv(cmd, mut cursor)?
+    dispatch(argv.view_of())?
+}
+
+/// The first line of `text`, without its newline.
+pub fn first_line(text: str) -> str {
+    let at = std.text.find(text, "\n") ?? text.len()
+    text[0..at]
+}
+
+/// Whether a chunk of stdin already holds a whole line.
+pub fn has_newline(bytes: [u8]) -> bool {
+    for byte in bytes {
+        if byte == '\n' { return true }
+    }
+    false
+}
+
+/// `main`'s answer: JSON on stdout and 0, or the message on stderr and 1, exactly as `butler-ax`
+/// exits.
+pub enum Reply {
+    Ok { json: str }
+    Err { message: str }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    provide { Cg, HidSys, SysSys } {
+        let argv = std.os.args()
+        let reply = try {
+            let json = if argv.is_empty() { stdin_command()? } else { dispatch(argv.view_of())? }
+            Reply.Ok { json }
+        } catch {
+            Refused { message } => Reply.Err { message },
+        }
+        match reply {
+            Reply.Ok { json } => {
+                let wrote = try {
+                    std.sys.Stdio.write_out(json)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+                if wrote {
+                    0
+                } else {
+                    std.sys.Stdio.eprintln("butler-native: could not write to stdout")
+                    1
+                }
+            }
+            Reply.Err { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+        }
+    }
+}

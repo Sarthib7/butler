@@ -1,0 +1,362 @@
+/// Mouse and keyboard motion: the port of `butler-ax`'s min-jerk glide, distance-scaled duration,
+/// and permission gates. Everything that reaches the WindowServer goes through `Cg`/`HidSys` here, so
+/// the pure helpers (`ease_*`, `natural_move_duration_ms`, `move_duration_ms`) are testable without
+/// posting a single event.
+namespace butler_native
+
+/// `butler-ax`'s `fail(message)`: the message is the whole of stderr, and the exit status is 1.
+@derive(std.Eq, std.Show)
+pub struct Refused {
+    pub message: str
+}
+
+/// Distance below which a hop keeps the short-hop duration.
+pub const SHORT_HOP_DISTANCE: f64 = 40.0
+/// The short-hop duration, in ms.
+pub const SHORT_HOP_MS: f64 = 90.0
+/// The base duration for longer travel, in ms.
+pub const TRAVEL_BASE_MS: f64 = 180.0
+/// The most the distance term may add, in ms.
+pub const TRAVEL_BONUS_MS: f64 = 220.0
+/// Distance divided by this to get the bonus term, in ms.
+pub const TRAVEL_SCALE: f64 = 12.0
+/// The hard ceiling on interpolated travel, in ms.
+pub const TRAVEL_CAP_MS: f64 = 400.0
+/// Motion samples at 120 Hz (`butler-ax`: `interval: 1.0 / 120.0`), in whole nanoseconds.
+pub const GLIDE_INTERVAL_NS: u64 = 8333333u64
+/// `butler-ax`'s 120 ms press dwell.
+pub const CLICK_DWELL_MS: i64 = 120
+/// The settle wait after the cursor arrives, before reading it back.
+pub const SETTLE_MS: i64 = 25
+/// The hold between a drag's mouse-down and its first drag event.
+pub const DRAG_HOLD_MS: i64 = 15
+/// The hold between a `key` press and its release.
+pub const KEY_HOLD_MS: i64 = 20
+/// The gap between `type`'s 16-unit chunks.
+pub const TYPE_CHUNK_GAP_MS: i64 = 4
+/// UTF-16 units per `type` chunk.
+pub const TYPE_CHUNK_UNITS: u64 = 16
+/// How far the cursor may miss a drag anchor, in points.
+pub const DRAG_REACH_TOLERANCE: f64 = 3.0
+/// The longest a drag may take, in ms.
+pub const DRAG_MAX_MS: i64 = 5000
+/// The 1 ms `POLLIN` bit, spelled here so the package needs no libc headers.
+pub const POLL_IN: i16 = 1
+
+/// `butler-ax`'s permission and motion messages, kept verbatim so the daemon's error text is
+/// unchanged when it switches binaries.
+pub const MSG_POST_ACCESS: str = "macOS Accessibility permission is required to post input events (enable Butler in System Settings -> Privacy & Security -> Accessibility)"
+pub const MSG_NO_CURSOR: str = "could not read cursor position"
+pub const MSG_OUTSIDE_DISPLAY: str = "point is outside the active displays"
+pub const MSG_COULD_NOT_MOVE: str = "could not move cursor"
+pub const MSG_DRAG_CANCELLED: str = "drag cancelled"
+pub const MSG_DRAG_UNREACHED: str = "cursor did not reach the first drag point"
+pub const MSG_NO_DRAG_EVENTS: str = "could not create drag events"
+pub const MSG_NO_KEYBOARD_EVENT: str = "could not create keyboard event"
+pub const MSG_NO_SCROLL_EVENT: str = "could not create scroll event"
+
+/// `butler-ax`'s `easeInOutCubic` — the profile a drag's per-segment travel follows.
+pub fn ease_in_out_cubic(t: f64) -> f64 {
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).pow(3.0) / 2.0 }
+}
+
+/// Minimum-jerk profile: smooth acceleration and deceleration, like a hand-tracked cursor.
+pub fn ease_minimum_jerk(t: f64) -> f64 {
+    10.0 * t.pow(3.0) - 15.0 * t.pow(4.0) + 6.0 * t.pow(5.0)
+}
+
+/// Skydive-feel pacing: short hops stay snappy, long travel is distance-scaled, capped at 400 ms.
+pub fn natural_move_duration_ms(distance: f64) -> f64 {
+    if distance < SHORT_HOP_DISTANCE {
+        SHORT_HOP_MS
+    } else {
+        std.num.min(TRAVEL_CAP_MS, TRAVEL_BASE_MS + std.num.min(TRAVEL_BONUS_MS, distance / TRAVEL_SCALE))
+    }
+}
+
+/// The glide length in ms: `butler-ax` passes 0 when `BUTLER_MOTION=0` asks for an instant warp.
+pub fn move_duration_ms(distance: f64, motion_on: bool) -> f64 {
+    if motion_on { natural_move_duration_ms(distance) } else { 0.0 }
+}
+
+/// `butler-ax`'s `motionEnabled()`: `BUTLER_MOTION=0` disables interpolated travel (instant warp)
+/// for tests and headless runs.
+pub fn motion_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("BUTLER_MOTION") {
+        .Some(value) => value != "0",
+        .None => true,
+    }
+}
+
+/// `butler-ax`'s `requirePostAccess()` decision, as a function of the `IOHIDAccessType` the system
+/// returned: anything but `kIOHIDAccessTypeGranted` (`Denied` or `Unknown`) is the same refusal, and
+/// keeping the choice apart from the call is what makes the denial path testable.
+pub fn post_access_message(access: u32) -> Option<str> {
+    if access == IOHID_ACCESS_GRANTED { Option.None } else { Option.Some(MSG_POST_ACCESS) }
+}
+
+/// `butler-ax`'s `requirePostAccess()`.
+pub fn require_post_access() needs { HidSys } fails { Refused } {
+    let refused = post_access_message(HidSys.check_access(IOHID_REQUEST_POST_EVENT))
+    let .Some(message) = refused else { return }
+    fail Refused { message }
+}
+
+/// `butler-ax`'s `cursorPosition()`: a fresh event's location is where the pointer is.
+pub fn cursor_position() -> CgPoint needs { Cg } fails { Refused } {
+    let read = Cg.create_event(0)
+    let .Some(event) = read else { fail Refused { message: MSG_NO_CURSOR } }
+    let at = Cg.event_location(event)
+    Cg.release(event)
+    at
+}
+
+/// `butler-ax`'s `insideActiveDisplay(_:)`, over `CGGetActiveDisplayList` instead of `NSScreen` so
+/// the binary stays a CoreGraphics client with no AppKit runtime. A display list the WindowServer
+/// refuses reads as "no displays", which blocks the action rather than posting it blind.
+pub fn inside_active_display(move at: CgPoint) -> bool needs { Cg } {
+    // 32 ids is far above any real desktop; the buffer is the whole capacity asked for.
+    let ids = [0u32; 32]
+    let count: u32 = 0
+    if Cg.active_display_list(ids.len().to_u32(), mut ids, mut count) != CG_ERROR_SUCCESS {
+        return false
+    }
+    let seen = std.num.min<u64>(count.to_u64(), ids.len())
+    for index in 0..seen {
+        let bounds = Cg.display_bounds(ids[index])
+        if at.x >= bounds.origin.x && at.x < bounds.origin.x + bounds.size.width &&
+           at.y >= bounds.origin.y && at.y < bounds.origin.y + bounds.size.height {
+            return true
+        }
+    }
+    false
+}
+
+/// The profile a `glide` step follows. `butler-ax` posts `.mouseMoved` for a move and
+/// `.leftMouseDragged` while a button is held, and only a drag watches stdin for cancellation.
+@derive(Copy, std.Eq)
+pub enum GlideMode {
+    Move
+    Drag { cancel_on_eof: bool }
+}
+
+/// What one glide pass produced: the last point that actually reached the event stream, and whether
+/// the whole path did.
+@derive(Copy, std.Eq)
+pub struct GlidePath {
+    pub reached: CgPoint
+    pub done: bool
+}
+
+/// `butler-ax`'s `postMotion(_:from:type:)`: build the event, warp the cursor, stamp the deltas,
+/// post at the HID tap. A failed create or warp stops the path.
+pub fn post_motion(move at: CgPoint, move from: CgPoint, kind: u32) -> bool needs { Cg } {
+    let created = Cg.create_mouse_event(0, kind, at, CG_BUTTON_LEFT)
+    let .Some(event) = created else { return false }
+    if Cg.warp_cursor(at) != CG_ERROR_SUCCESS {
+        Cg.release(event)
+        return false
+    }
+    Cg.set_integer_field(event, CG_FIELD_MOUSE_DELTA_X, (at.x - from.x).to_i64())
+    Cg.set_integer_field(event, CG_FIELD_MOUSE_DELTA_Y, (at.y - from.y).to_i64())
+    Cg.post(CG_TAP_HID, event)
+    Cg.release(event)
+    true
+}
+
+/// `butler-ax`'s `dragAlong` cancel check: with `BUTLER_DRAG_CANCEL_ON_EOF=1` the daemon closes
+/// stdin to stop a drag, so a readable stdin mid-drag means "stop now".
+pub fn drag_cancelled(cancel_on_eof: bool) -> bool needs { SysSys } {
+    if !cancel_on_eof { return false }
+    let fds = [PollFd { fd: FD_STDIN, events: POLL_IN, revents: 0 }]
+    SysSys.poll(mut fds, 1, 0) != 0
+}
+
+/// `butler-ax`'s `glide(from:to:duration:interval:ease:post:)`, in whole nanoseconds. The tick
+/// catch-up (`tick = max(tick + 1, floor(elapsed / interval) + 1)`) is what keeps a path honest when
+/// a scheduled wake-up runs late: the samples that are already stale get skipped.
+pub fn glide(move start: CgPoint, move target: CgPoint, duration_ns: u64, interval_ns: u64,
+             ease: fn(f64) -> f64, mode: GlideMode) -> GlidePath needs { Cg, std.sys.Clock, SysSys } {
+    let started_at = std.sys.Clock.now()
+    let previous = start
+    let reached = start
+    let tick: u64 = 1
+    loop {
+        let next_ns = std.num.min<u64>(duration_ns, tick * interval_ns)
+        let due = started_at + next_ns
+        let now = std.sys.Clock.now()
+        if due > now { std.time.sleep(std.time.nanos(due - now)) }
+        let woke = std.sys.Clock.now()
+        let elapsed_now: u64 = if woke > started_at { woke - started_at } else { 0 }
+        let elapsed_ns = std.num.min<u64>(duration_ns, std.num.max<u64>(next_ns, elapsed_now))
+        let t: f64 = if duration_ns == 0 { 1.0 } else { elapsed_ns.to_f64() / duration_ns.to_f64() }
+        let ratio = ease(t)
+        let at = CgPoint {
+            x: start.x + (target.x - start.x) * ratio,
+            y: start.y + (target.y - start.y) * ratio,
+        }
+        let kind = match mode {
+            GlideMode.Move => CG_EVENT_MOUSE_MOVED,
+            GlideMode.Drag { .. } => CG_EVENT_LEFT_MOUSE_DRAGGED,
+        }
+        let stopped = match mode {
+            GlideMode.Move => false,
+            GlideMode.Drag { cancel_on_eof } => drag_cancelled(cancel_on_eof),
+        }
+        let posted = if stopped { false } else { post_motion(at, previous, kind) }
+        if !posted { return GlidePath { reached, done: false } }
+        previous = at
+        reached = at
+        let catch_up: u64 = if interval_ns == 0 { 0 } else { elapsed_ns / interval_ns + 1 }
+        tick = std.num.max<u64>(tick + 1, catch_up)
+        if elapsed_ns >= duration_ns { return GlidePath { reached, done: true } }
+    }
+}
+
+/// Where a pointer action began and the position the WindowServer actually reports after it.
+@derive(Copy, std.Eq)
+pub struct MoveTrace {
+    pub start: CgPoint
+    pub end: CgPoint
+}
+
+/// `butler-ax`'s `smoothMove(to:)`: gate, glide the cursor there on the minimum-jerk profile, let the
+/// settle land, and report where it started and where it ended up.
+pub fn smooth_move(move target: CgPoint) -> MoveTrace needs { Cg, HidSys, std.sys.Clock, std.sys.Env, SysSys } fails { Refused } {
+    require_post_access()?
+    if !inside_active_display(target) {
+        fail Refused { message: MSG_OUTSIDE_DISPLAY }
+    }
+    let start = cursor_position()?
+    let distance = (target.x - start.x).hypot(target.y - start.y)
+    let duration_ms = move_duration_ms(distance, motion_enabled())
+    let path = glide(start, target, (duration_ms * 1000000.0).to_u64(), GLIDE_INTERVAL_NS,
+                     ease_minimum_jerk, GlideMode.Move)
+    if !path.done { fail Refused { message: MSG_COULD_NOT_MOVE } }
+    std.time.sleep(std.time.millis(SETTLE_MS))
+    MoveTrace { start, end: cursor_position()? }
+}
+
+/// `butler-ax`'s `clickAt(_:)`: travel, press, hold 120 ms, release, settle.
+pub fn click_at(move target: CgPoint) -> MoveTrace needs { Cg, HidSys, std.sys.Clock, std.sys.Env, SysSys } fails { Refused } {
+    let moved = smooth_move(target)?
+    let down = Cg.create_mouse_event(0, CG_EVENT_LEFT_MOUSE_DOWN, target, CG_BUTTON_LEFT)
+    if down is .Some(event) {
+        Cg.post(CG_TAP_HID, event)
+        Cg.release(event)
+    }
+    std.time.sleep(std.time.millis(CLICK_DWELL_MS))
+    let up = Cg.create_mouse_event(0, CG_EVENT_LEFT_MOUSE_UP, target, CG_BUTTON_LEFT)
+    if up is .Some(event) {
+        Cg.post(CG_TAP_HID, event)
+        Cg.release(event)
+    }
+    std.time.sleep(std.time.millis(SETTLE_MS))
+    MoveTrace { start: moved.start, end: cursor_position()? }
+}
+
+/// `butler-ax`'s `dragAlong(_:durationMs:)` over points the caller already validated: travel to the
+/// anchor, hold the button, glide the remaining segments, release at the last reached point. The
+/// returned `start` is the anchor itself, as `butler-ax` reports it.
+pub fn drag_along(move points: Vec<CgPoint>, duration_ms: i64) -> MoveTrace needs { Cg, HidSys, std.sys.Clock, std.sys.Env, SysSys } fails { Refused } {
+    let cancel_on_eof = match std.sys.Env.var("BUTLER_DRAG_CANCEL_ON_EOF") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+    let first = points[0]
+    let moved = smooth_move(first)?
+    if drag_cancelled(cancel_on_eof) { fail Refused { message: MSG_DRAG_CANCELLED } }
+    if (moved.end.x - first.x).abs() > DRAG_REACH_TOLERANCE ||
+       (moved.end.y - first.y).abs() > DRAG_REACH_TOLERANCE {
+        fail Refused { message: MSG_DRAG_UNREACHED }
+    }
+    Cg.warp_cursor(first)
+    let pressed = Cg.create_mouse_event(0, CG_EVENT_LEFT_MOUSE_DOWN, first, CG_BUTTON_LEFT)
+    let .Some(down) = pressed else { fail Refused { message: MSG_NO_DRAG_EVENTS } }
+    let released = Cg.create_mouse_event(0, CG_EVENT_LEFT_MOUSE_UP, points[points.len() - 1], CG_BUTTON_LEFT)
+    let .Some(up) = released else {
+        Cg.release(down)
+        fail Refused { message: MSG_NO_DRAG_EVENTS }
+    }
+    Cg.post(CG_TAP_HID, down)
+    std.time.sleep(std.time.millis(DRAG_HOLD_MS))
+    let total_ms = std.num.clamp<i64>(duration_ms, 0, DRAG_MAX_MS).to_f64()
+    let segments = points.len() - 1
+    let per_segment_ns: u64 = if segments == 0 {
+        0
+    } else {
+        (total_ms * 1000000.0 / segments.to_f64()).to_u64()
+    }
+    let reached = first
+    let completed = true
+    for index in 1..points.len() {
+        let path = glide(reached, points[index], per_segment_ns, GLIDE_INTERVAL_NS, ease_in_out_cubic,
+                         GlideMode.Drag { cancel_on_eof })
+        reached = path.reached
+        if !path.done { completed = false }
+        if !completed { break }
+    }
+    Cg.set_location(up, reached)
+    Cg.post(CG_TAP_HID, up)
+    Cg.release(down)
+    Cg.release(up)
+    if !completed {
+        let cancelled_again = drag_cancelled(cancel_on_eof)
+        fail Refused { message: if cancelled_again { MSG_DRAG_CANCELLED } else { MSG_COULD_NOT_MOVE } }
+    }
+    std.time.sleep(std.time.millis(SETTLE_MS))
+    MoveTrace { start: first, end: cursor_position()? }
+}
+
+/// `butler-ax`'s `key` case: one virtual key with a modifier mask, held 20 ms.
+pub fn press_key(key_code: u16, flags: u64) needs { Cg, std.sys.Clock } fails { Refused } {
+    let down_event = Cg.create_keyboard_event(0, key_code, true)
+    let up_event = Cg.create_keyboard_event(0, key_code, false)
+    let .Some(down) = down_event else { fail Refused { message: MSG_NO_KEYBOARD_EVENT } }
+    let .Some(up) = up_event else {
+        Cg.release(down)
+        fail Refused { message: MSG_NO_KEYBOARD_EVENT }
+    }
+    Cg.set_flags(down, flags)
+    Cg.set_flags(up, flags)
+    Cg.post(CG_TAP_HID, down)
+    std.time.sleep(std.time.millis(KEY_HOLD_MS))
+    Cg.post(CG_TAP_HID, up)
+    Cg.release(down)
+    Cg.release(up)
+}
+
+/// `butler-ax`'s `type` case: UTF-16 units in chunks of 16, each chunk posted as a key-down and
+/// key-up pair with 4 ms between chunks.
+pub fn type_text(text: str) needs { Cg, std.sys.Clock } fails { Refused } {
+    let units = std.utf16.utf8_to_utf16(text)
+    let offset: u64 = 0
+    while offset < units.len() {
+        let end = std.num.min<u64>(units.len(), offset + TYPE_CHUNK_UNITS)
+        let chunk = units.view_of()[offset..end]
+        let down_event = Cg.create_keyboard_event(0, 0, true)
+        let up_event = Cg.create_keyboard_event(0, 0, false)
+        let .Some(down) = down_event else { fail Refused { message: MSG_NO_KEYBOARD_EVENT } }
+        let .Some(up) = up_event else {
+            Cg.release(down)
+            fail Refused { message: MSG_NO_KEYBOARD_EVENT }
+        }
+        let length = chunk.len().to_i64()
+        Cg.set_unicode_string(down, length, chunk)
+        Cg.set_unicode_string(up, length, chunk)
+        Cg.post(CG_TAP_HID, down)
+        Cg.post(CG_TAP_HID, up)
+        Cg.release(down)
+        Cg.release(up)
+        offset = end
+        if offset < units.len() { std.time.sleep(std.time.millis(TYPE_CHUNK_GAP_MS)) }
+    }
+}
+
+/// `butler-ax`'s `scroll` case: a pixel-unit two-wheel scroll event.
+pub fn post_scroll(dx: i32, dy: i32) needs { Cg } fails { Refused } {
+    let created = Cg.create_scroll_event(0, CG_SCROLL_UNIT_PIXEL, 2, dy, dx, 0)
+    let .Some(event) = created else { fail Refused { message: MSG_NO_SCROLL_EVENT } }
+    Cg.post(CG_TAP_HID, event)
+    Cg.release(event)
+}

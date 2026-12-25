@@ -1,0 +1,92 @@
+/// Pure tests for `motion.blood`: the easing profiles, the distance-scaled duration band, and the
+/// Accessibility denial gate. No test here reaches the WindowServer — `Cg` is never provided.
+namespace butler_native
+
+test "minimum jerk starts and ends at rest" {
+    assert ease_minimum_jerk(0.0) == 0.0
+    assert ease_minimum_jerk(1.0) == 1.0
+    assert ease_minimum_jerk(0.5) == 0.5
+}
+
+test "minimum jerk never backs up and stays on the unit interval" {
+    let previous = ease_minimum_jerk(0.0)
+    for step in 1..101 {
+        let t = step.to_f64() / 100.0
+        let at = ease_minimum_jerk(t)
+        assert at >= previous
+        assert at >= 0.0 && at <= 1.0
+        previous = at
+    }
+    assert previous == 1.0
+}
+
+test "ease in out cubic matches butler-ax at the ends and the middle" {
+    assert ease_in_out_cubic(0.0) == 0.0
+    assert ease_in_out_cubic(1.0) == 1.0
+    assert ease_in_out_cubic(0.5) == 0.5
+    let early: f64 = 0.25
+    assert ease_in_out_cubic(early) == 4.0 * early * early * early
+    let late: f64 = 0.75
+    let expected: f64 = 1.0 - (-2.0 * late + 2.0).pow(3.0) / 2.0
+    assert ease_in_out_cubic(late) == expected
+}
+
+test "short hops keep 90 ms and the band is 400 ms at most" {
+    assert natural_move_duration_ms(0.0) == SHORT_HOP_MS
+    assert natural_move_duration_ms(39.9) == SHORT_HOP_MS
+    assert natural_move_duration_ms(40.0) == TRAVEL_BASE_MS + 40.0 / TRAVEL_SCALE
+    assert natural_move_duration_ms(480.0) == 220.0
+    assert natural_move_duration_ms(TRAVEL_BONUS_MS * TRAVEL_SCALE) == TRAVEL_CAP_MS
+    assert natural_move_duration_ms(100000.0) == TRAVEL_CAP_MS
+}
+
+/// The required bounds test: synthetic coordinate pairs through the real distance function must land
+/// inside `butler-ax`'s 90-400 ms band, and the 120 Hz sampler must never emit a runaway path.
+test "duration stays inside 90 to 400 ms for synthetic coordinates" {
+    let starts = [
+        CgPoint { x: 0.0, y: 0.0 },
+        CgPoint { x: 512.0, y: 288.0 },
+        CgPoint { x: 1600.0, y: 900.0 },
+        CgPoint { x: -8000.0, y: 4000.0 },
+    ]
+    let targets = [
+        CgPoint { x: 12.0, y: 9.0 },
+        CgPoint { x: 520.0, y: 300.0 },
+        CgPoint { x: 1920.0, y: 1080.0 },
+        CgPoint { x: 12000.0, y: -6000.0 },
+    ]
+    for index in 0..starts.len() {
+        let start = starts[index]
+        let target = targets[index]
+        let distance = (target.x - start.x).hypot(target.y - start.y)
+        let ms = natural_move_duration_ms(distance)
+        assert ms >= SHORT_HOP_MS
+        assert ms <= TRAVEL_CAP_MS
+        assert ms == move_duration_ms(distance, true)
+        // 120 Hz sampling: the whole number of ticks a path of this length can emit.
+        let samples = (ms * 1000000.0).to_u64() / GLIDE_INTERVAL_NS + 1
+        assert samples >= 11
+        assert samples <= 49
+    }
+    // A 90 ms path is the short-hop floor: at least 11 samples, never a full second of work.
+    assert move_duration_ms(100000.0, false) == 0.0
+}
+
+/// `butler-ax`'s gate, as the three answers `IOHIDCheckAccess` can give.
+test "the post gate refuses anything but granted access with butler-ax's message" {
+    let denied: Option<str> = post_access_message(1)
+    let unknown: Option<str> = post_access_message(2)
+    assert denied == Option.Some(MSG_POST_ACCESS)
+    assert unknown == Option.Some(MSG_POST_ACCESS)
+    assert post_access_message(IOHID_ACCESS_GRANTED) == Option.None
+    assert MSG_POST_ACCESS == "macOS Accessibility permission is required to post input events (enable Butler in System Settings -> Privacy & Security -> Accessibility)"
+    assert IOHID_REQUEST_POST_EVENT == 0
+}
+
+test "drag cancel and dwell constants match butler-ax" {
+    assert CLICK_DWELL_MS == 120
+    assert GLIDE_INTERVAL_NS == 8333333u64
+    assert SETTLE_MS == 25
+    assert TYPE_CHUNK_UNITS == 16
+    assert DRAG_MAX_MS == 5000
+}
