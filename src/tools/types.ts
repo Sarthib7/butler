@@ -4,6 +4,7 @@ import type { Target, Tier } from "../core/kernel.js";
 export interface ToolResult {
   content: string;
   data?: JsonObject;
+  image?: { mediaType: string; data: string };
   untrusted?: boolean;
   verified?: boolean;
 }
