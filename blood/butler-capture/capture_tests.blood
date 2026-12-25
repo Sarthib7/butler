@@ -1,0 +1,68 @@
+/// Capture-path tests that never read the real screen: pure downscale math, and JPEG encoding
+/// of a synthetic `CGBitmapContext` image (headless-safe).
+namespace butler_capture
+
+/// Holds a buffer alive to the end of the block while C keeps its address.
+priv fn keep<T>(_v: T) {}
+
+test "scaled_size caps width and keeps the aspect ratio" {
+    assert scaled_size(100, 50, 640) == (100, 50)
+    assert scaled_size(640, 480, 640) == (640, 480)
+    assert scaled_size(2560, 1440, 1280) == (1280, 720)
+    assert scaled_size(3000, 1000, 640) == (640, 213)
+    assert scaled_size(1000, 1, 640) == (640, 1)
+}
+
+@target(os: "macos")
+test "jpeg_encode turns a synthetic bitmap into a JPEG" {
+    provide { Capture } {
+        let w: u64 = 64
+        let h: u64 = 48
+        let pixels = Vec.filled<u8>(w * h * 4, 0)
+        for y in 0..h {
+            for x in 0..w {
+                let at = (y * w + x) * 4
+                // Noisy xorshift pattern: unlike a smooth gradient, this can't be
+                // squeezed below the raw-size bound by the JPEG encoder.
+                let s = (y * w + x) | 1
+                s = s ^ (s << 13)
+                s = s ^ (s >> 7)
+                s = s ^ (s << 17)
+                pixels.items[at] = (s & 0xFF).to_u8()
+                pixels.items[at + 1] = ((s >> 8) & 0xFF).to_u8()
+                pixels.items[at + 2] = ((s >> 16) & 0xFF).to_u8()
+                pixels.items[at + 3] = 255
+            }
+        }
+        defer keep(pixels.view_of())
+        match Capture.colorspace_device_rgb() {
+            .Some(sp) => {
+                match Capture.bitmap_context_create(.Some(pixels.view_of()), w, h, 8, w * 4, sp, BITMAP_RGBA_PREMULTIPLIED_LAST) {
+                    .Some(c) => {
+                        let img = Capture.context_create_image(c)
+                        Capture.context_release(c)
+                        Capture.colorspace_release(sp)
+                        match img {
+                            .Some(im) => {
+                                let jpeg = jpeg_encode(im, 0.5)
+                                Capture.image_release(im)
+                                match jpeg {
+                                    .Some(bytes) => {
+                                        assert bytes.len() > 100
+                                        assert bytes.len() < w * h * 4
+                                        assert bytes[0] == 0xFF
+                                        assert bytes[1] == 0xD8
+                                    }
+                                    .None => assert false,
+                                }
+                            }
+                            .None => assert false,
+                        }
+                    }
+                    .None => assert false,
+                }
+            }
+            .None => assert false,
+        }
+    }
+}

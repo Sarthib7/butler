@@ -1,0 +1,175 @@
+/// Protocol-level tests: NDJSON line shape, argument validation, hash-skip dedup, and the
+/// stream's error/exit paths with a stubbed grab fn (no Screen Recording grant needed).
+namespace butler_capture
+
+/// A deterministic xorshift64 byte buffer, for seeded dedup properties.
+priv fn fake_jpeg(seed: u64, n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let s = seed | 1
+    for _ in 0..n {
+        s = s ^ (s << 13)
+        s = s ^ (s >> 7)
+        s = s ^ (s << 17)
+        v.push((s & 0xFF).to_u8())
+    }
+    v
+}
+
+/// The error message `parse_args` answered, or a sentinel when it accepted the line.
+priv fn arg_err(line: str) -> str {
+    match parse_args(line) {
+        .Err(m) => m,
+        .Ok(_) => "<accepted>",
+    }
+}
+
+/// A grabber stub that always reports the permission denial.
+priv layer DeniedGrab: Grabber {
+    fn grab(cfg: CaptureCfg) -> Grab {
+        let _ = cfg
+        Grab.Denied
+    }
+}
+
+/// A grabber stub that always answers one synthetic JPEG frame.
+priv layer FrameGrab: Grabber {
+    fn grab(cfg: CaptureCfg) -> Grab {
+        let _ = cfg
+        Grab.Frame { jpeg: fake_jpeg(7, 32) }
+    }
+}
+
+test "frame_hash matches known SHA-256 vectors and is 64 lowercase hex chars" {
+    assert frame_hash([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert frame_hash(std.bytes.of_str("abc").view_of())
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "hash-skip dedup is deterministic and separates distinct frames" (seed: u64) {
+    let a = fake_jpeg(seed, 64)
+    // the length difference keeps the buffers distinct for every seed
+    let b = fake_jpeg(seed, 65)
+    let ha = frame_hash(a.view_of())
+    let hb = frame_hash(b.view_of())
+    assert ha.len() == 64
+    assert ha == frame_hash(a.view_of())
+    assert hb != ha
+    // the dedup rule stream() applies: emit only when the hash differs from the last emitted
+    assert should_emit("", ha)
+    assert should_emit(ha, hb)
+    assert !should_emit(ha, ha)
+    assert !should_emit(hb, hb)
+}
+
+test "frame_line has the NDJSON wire shape" {
+    let jpeg: Vec<u8> = [0xFF, 0xD8, 1, 2, 3, 0xD9]
+    let hash = frame_hash(jpeg.view_of())
+    let line = frame_line(1700000000000, hash.clone(),
+        std.enc.base64_str(jpeg.view_of(), std.enc.Base64.Standard))
+    assert !line.contains("\n")
+    let c = std.json.Cursor.new(line)
+    let checked = try {
+        match c.opt_field("t")? {
+            .Some(v) => assert v.as_i64()? == 1700000000000,
+            .None => assert false,
+        }
+        match c.opt_field("mediaType")? {
+            .Some(v) => assert v.as_str()? == "image/jpeg",
+            .None => assert false,
+        }
+        match c.opt_field("hash")? {
+            .Some(v) => assert v.as_str()? == hash,
+            .None => assert false,
+        }
+        match c.opt_field("data")? {
+            .Some(v) => {
+                let decoded = std.enc.base64_decode_vec(v.as_str()?, std.enc.Base64.Standard)?
+                assert decoded.len() == jpeg.len()
+                for i in 0..decoded.len() {
+                    assert decoded[i] == jpeg[i]
+                }
+            }
+            .None => assert false,
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    assert checked
+}
+
+test "parse_args accepts in-range settings" {
+    match parse_args("{\"fps\":2,\"maxWidth\":640,\"quality\":0.3}") {
+        .Ok(cfg) => {
+            assert cfg.fps == 2
+            assert cfg.max_width == 640
+            assert cfg.quality == 0.3
+        }
+        .Err(m) => {
+            let _ = m
+            assert false
+        }
+    }
+    match parse_args("{\"fps\":4,\"maxWidth\":1920,\"quality\":0.95}") {
+        .Ok(cfg) => assert cfg.fps == 4,
+        .Err(m) => {
+            let _ = m
+            assert false
+        }
+    }
+}
+
+test "parse_args rejects out-of-range and malformed arguments" {
+    assert arg_err("{\"fps\":9,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
+    assert arg_err("{\"fps\":0,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
+    assert arg_err("{\"fps\":2.5,\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
+    assert arg_err("{\"maxWidth\":1280,\"quality\":0.5}") == MSG_FPS
+    assert arg_err("{\"fps\":1,\"maxWidth\":639,\"quality\":0.5}") == MSG_MAX_WIDTH
+    assert arg_err("{\"fps\":1,\"maxWidth\":1921,\"quality\":0.5}") == MSG_MAX_WIDTH
+    assert arg_err("{\"fps\":1,\"quality\":0.5}") == MSG_MAX_WIDTH
+    assert arg_err("{\"fps\":1,\"maxWidth\":1280,\"quality\":0.96}") == MSG_QUALITY
+    assert arg_err("{\"fps\":1,\"maxWidth\":1280,\"quality\":0.29}") == MSG_QUALITY
+    assert arg_err("{\"fps\":1,\"maxWidth\":1280}") == MSG_QUALITY
+    assert arg_err("not json") == MSG_ARGS
+    assert arg_err("[1,2]") == MSG_ARGS
+    assert arg_err("") == MSG_ARGS
+}
+
+test "first_line and has_newline frame the stdin argument read" {
+    assert first_line("{\"fps\":1}\nrest") == "{\"fps\":1}"
+    assert first_line("no newline") == "no newline"
+    assert has_newline(std.bytes.of_str("a\nb").view_of())
+    assert !has_newline(std.bytes.of_str("ab").view_of())
+}
+
+test "stream reports the permission error as JSON and exits 2" {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, DeniedGrab } {
+        let watch: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+        let w = std.sys.Signals.open(watch)?
+        defer { std.sys.Signals.close(move w) ?? () }
+        let cfg = CaptureCfg { fps: 4, max_width: 640, quality: 0.5 }
+        let code = stream(cfg, w)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert code == 2
+        let expected = ""
+        expected.push("{\"error\":\"")
+        expected.push(MSG_CAPTURE)
+        expected.push("\"}\n")
+        assert out == expected
+    }
+}
+
+test "stream exits 0 on a pending SIGTERM without emitting a frame" {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, FrameGrab } {
+        let watch: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+        let w = std.sys.Signals.open(watch)?
+        defer { std.sys.Signals.close(move w) ?? () }
+        std.sys.Signals.Test.inject(std.sys.Signal.Term)
+        let cfg = CaptureCfg { fps: 4, max_width: 640, quality: 0.5 }
+        let code = stream(cfg, w)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert code == 0
+        assert out == ""
+    }
+}

@@ -1,0 +1,45 @@
+/// `butler_capture`: the resident screen-frame producer behind `butler-ax stream`'s NDJSON
+/// protocol (ADR-0005 stage 1, BL-06). Capture is the C slice of CoreGraphics
+/// (`CGWindowListCreateImage`, no SCStream delegates): downscale via `CGBitmapContext`, JPEG via
+/// ImageIO `CGImageDestination`, SHA-256 dedup via `std.crypto`.
+///
+/// `kCGImagePropertyJPEGQuality` no longer exists in the macOS 26 SDK, so `jpeg_props.c` builds
+/// the destination-properties dictionary around its documented replacement
+/// (`kCGImageDestinationLossyCompressionQuality`); the key and the CFType dictionary callbacks
+/// are C data symbols, which `extern service` cannot bind. Everything else is a direct symbol
+/// binding.
+Package {
+    name: "butler_capture"
+    version: "0.1.0"
+    entry: "butler_capture.main"
+    toolchain: "0.0.23"
+    caps: [.Clock, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "butler_capture_jpeg_props",
+            "CGBitmapContextCreate",
+            "CGBitmapContextCreateImage",
+            "CGColorSpaceCreateDeviceRGB",
+            "CGColorSpaceRelease",
+            "CGContextDrawImage",
+            "CGContextRelease",
+            "CGImageDestinationAddImage",
+            "CGImageDestinationCreateWithData",
+            "CGImageDestinationFinalize",
+            "CGImageDestinationSetProperties",
+            "CGImageGetHeight",
+            "CGImageGetWidth",
+            "CGImageRelease",
+            "CGWindowListCreateImage",
+            "CFDataCreateMutable",
+            "CFDataGetBytes",
+            "CFDataGetLength",
+            "CFRelease",
+            "CFStringCreateWithCString",
+        ]
+        macos: Link {
+            c_sources: ["jpeg_props.c"]
+            frameworks: ["CoreGraphics", "CoreFoundation", "ImageIO"]
+        }
+    }
+}
