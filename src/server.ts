@@ -70,18 +70,18 @@ header{display:flex;align-items:center;gap:12px;padding:20px 28px;border-bottom:
 header svg{width:34px;height:17px;color:#fff}header h1{font-size:20px;font-weight:600;letter-spacing:-.5px;margin:0}
 .pill{margin-left:auto;border:1px solid var(--rim);border-radius:99px;padding:3px 12px;font-size:12px;color:var(--muted)}
 .pill .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--emerald);box-shadow:0 0 10px #7aebffaf;margin-right:6px}
-main{max-width:1080px;margin:0 auto;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:20px}
+main{max-width:1080px;margin:0 auto;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
 .card{background:var(--glass);border:1px solid var(--rim);border-radius:12px;padding:18px}
 .card h2{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--cyan);margin:0 0 12px}
 .full{grid-column:1/-1}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all;color:var(--muted)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:break-word;color:var(--muted)}
 button{border:1px solid var(--rim);border-radius:99px;background:#ffffff08;color:#fff;padding:7px 14px;font-weight:550;cursor:pointer;font-size:13px}
 button:hover{color:var(--cyan);border-color:currentColor}
 button.primary{background:var(--cyan);color:var(--night);border-color:var(--cyan)}
 input,select{background:#0f1115;color:#e8eaf0;border:1px solid #384153;border-radius:9px;padding:8px;font-size:13px;width:100%}
 label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
 .row{display:flex;gap:10px;align-items:center}.grow{flex:1}
-.server{border-top:1px solid var(--rim);padding:10px 0;display:flex;gap:12px;align-items:center}.server .grow{min-width:0}
+.server{border-top:1px solid var(--rim);padding:10px 0;display:flex;gap:12px;align-items:center}.server .grow{min-width:0}.server .mono{min-height:16px}
 .tier{font-weight:700;font-size:12px}.T0,.T1{color:var(--emerald)}.T2{color:var(--amber)}.T3{color:var(--rose)}
 table{width:100%;border-collapse:collapse;font-size:13px}td{padding:7px 6px;border-bottom:1px solid var(--rim);vertical-align:top}
 .status{font-size:12px;color:var(--muted);min-height:16px;margin-top:8px}
