@@ -69,11 +69,11 @@ You’ll need a Mac with Apple silicon running macOS 14 or later. There’s no n
 
 | Artifact | Platform | Size | Checksum |
 |---|---|---:|---|
-| [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 45.4 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/SHA256SUMS.txt) |
+| [`Butler-0.2.0-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.2.0/Butler-0.2.0-macos.dmg) | macOS 14.0+ (Apple Silicon `arm64`) | 43.5 MB | [`SHA256SUMS.txt`](https://github.com/Sarthib7/butler/releases/download/v0.2.0/SHA256SUMS.txt) |
 
 ### Set up Butler
 
-1. Download [`Butler-0.1.7-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.1.7/Butler-0.1.7-macos.dmg) from GitHub Releases. Newer builds appear on the [releases page](https://github.com/Sarthib7/butler/releases).
+1. Download [`Butler-0.2.0-macos.dmg`](https://github.com/Sarthib7/butler/releases/download/v0.2.0/Butler-0.2.0-macos.dmg) from GitHub Releases. Newer builds appear on the [releases page](https://github.com/Sarthib7/butler/releases).
 2. Open the disk image and drag `Butler.app` into `Applications`.
 3. Open Butler. This release is **not notarized by Apple**. If macOS shows a warning, verify the download and its source before proceeding.
 4. [Run AI on your Mac](#run-ai-on-your-mac) (recommended), or choose an online provider like OpenAI or Anthropic in Setup. Butler stores provider keys in macOS Keychain.
@@ -82,8 +82,8 @@ You’ll need a Mac with Apple silicon running macOS 14 or later. There’s no n
 Verify your download checksum (optional):
 
 ```bash
-shasum -a 256 Butler-0.1.7-macos.dmg
-# Expected: 2c66a3c099c7abe6c576cbb016121015407631cde7511a581fe1fc2072b3ce06
+shasum -a 256 Butler-0.2.0-macos.dmg
+# Expected: 304e5782698680aac9b982a3bf05f30661cda8c9c5b91289f5f882b3f40d27c4
 ```
 
 ## Run AI on your Mac
@@ -333,7 +333,7 @@ npm test
 # Run real headless browser integration tests
 BUTLER_BROWSER_TEST=1 npm test
 
-# Build and package Butler.app + Butler-0.1.7-macos.dmg into dist-release/
+# Build and package Butler.app + Butler-0.2.0-macos.dmg into dist-release/
 ./macos/ButlerHUD/package-release.sh
 ```
 
